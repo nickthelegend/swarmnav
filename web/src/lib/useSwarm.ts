@@ -1,0 +1,343 @@
+/**
+ * Polls the live state of a SwarmNAV deployment.
+ *
+ * Deployment addresses come from the provenance API (which serves the manifest the
+ * deploy script wrote); everything else is read from the chain.
+ */
+import {useCallback, useEffect, useState} from "react";
+import {formatEther, type Address, type Hex} from "viem";
+
+import {publicClientFor} from "./chain";
+import {agentRegistryAbi, consensusRoundAbi, priceFeedAbi, ROUND_STATE, vaultAbi} from "./abis";
+import {api, type Deployment, type Methodology} from "./api";
+
+export interface AgentView {
+  address: Address;
+  agentId?: string;
+  methodology?: string;
+  stake: bigint;
+  reputationBps: bigint;
+  weight: bigint;
+  roundsSeen: number;
+  roundsAccurate: number;
+  roundsSlashed: number;
+  active: boolean;
+  metadataURI: string;
+}
+
+export interface SubmissionView {
+  agent: Address;
+  agentId?: string;
+  methodology?: string;
+  price: bigint;
+  weight: bigint;
+  sourceHash: Hex;
+  revealed: boolean;
+  slashed: boolean;
+  deviationBps: number;
+}
+
+export interface RoundView {
+  roundId: bigint;
+  state: string;
+  openedAt: number;
+  commitDeadline: number;
+  revealDeadline: number;
+  rawMedian: bigint;
+  finalPrice: bigint;
+  capped: boolean;
+  committed: readonly Address[];
+  revealed: readonly Address[];
+  submissions: SubmissionView[];
+}
+
+export interface PricePoint {
+  price: bigint;
+  roundId: bigint;
+  finalizedAt: number;
+  maturesAt: number;
+  disputed: boolean;
+  voided: boolean;
+}
+
+export interface SwarmState {
+  deployment: Deployment | null;
+  methodologies: Methodology[];
+  agents: AgentView[];
+  round: RoundView | null;
+  history: PricePoint[];
+  latestPrice: {price: bigint; roundId: bigint; updatedAt: number} | null;
+  priceUnavailableReason: string | null;
+  config: {maxDeviationBps: number; outlierThresholdBps: number; minQuorum: number} | null;
+  totals: {staked: bigint; slashPool: bigint; minStake: bigint; roundCount: bigint} | null;
+  vault: {
+    maxLtvBps: bigint;
+    liquidationThresholdBps: bigint;
+    totalCollateral: bigint;
+    totalDebt: bigint;
+  } | null;
+  loading: boolean;
+  error: string | null;
+}
+
+const EMPTY: SwarmState = {
+  deployment: null,
+  methodologies: [],
+  agents: [],
+  round: null,
+  history: [],
+  latestPrice: null,
+  priceUnavailableReason: null,
+  config: null,
+  totals: null,
+  vault: null,
+  loading: true,
+  error: null,
+};
+
+export function useSwarm(chainId: number, pollMs = 6000) {
+  const [state, setState] = useState<SwarmState>(EMPTY);
+
+  const refresh = useCallback(async () => {
+    try {
+      const [deployment, asset] = await Promise.all([api.deployment(), api.asset()]);
+      const pub = publicClientFor(chainId);
+      const assetId = deployment.assetId as Hex;
+
+      // Map on-chain agent addresses back to their declared methodology.
+      const byAddress = new Map<string, {agentId: string; methodology: string}>();
+      for (const m of asset.methodologies) {
+        const addr = deployment.agentAddresses?.[m.id];
+        if (addr) byAddress.set(addr.toLowerCase(), {agentId: m.id, methodology: m.name});
+      }
+
+      const [addresses, minStake, totalStaked, slashPool, roundCount, currentRoundId, config] =
+        await Promise.all([
+          pub.readContract({
+            address: deployment.agentRegistry,
+            abi: agentRegistryAbi,
+            functionName: "allAgents",
+          }),
+          pub.readContract({address: deployment.agentRegistry, abi: agentRegistryAbi, functionName: "minStake"}),
+          pub.readContract({address: deployment.agentRegistry, abi: agentRegistryAbi, functionName: "totalStaked"}),
+          pub.readContract({address: deployment.agentRegistry, abi: agentRegistryAbi, functionName: "slashPool"}),
+          pub.readContract({address: deployment.consensusRound, abi: consensusRoundAbi, functionName: "roundCount"}),
+          pub.readContract({
+            address: deployment.consensusRound,
+            abi: consensusRoundAbi,
+            functionName: "currentRoundOf",
+            args: [assetId],
+          }),
+          pub.readContract({
+            address: deployment.consensusRound,
+            abi: consensusRoundAbi,
+            functionName: "assetConfig",
+            args: [assetId],
+          }),
+        ]);
+
+      const agents: AgentView[] = await Promise.all(
+        (addresses as Address[]).map(async (address) => {
+          const [agent, weight] = await Promise.all([
+            pub.readContract({
+              address: deployment.agentRegistry,
+              abi: agentRegistryAbi,
+              functionName: "getAgent",
+              args: [address],
+            }),
+            pub.readContract({
+              address: deployment.agentRegistry,
+              abi: agentRegistryAbi,
+              functionName: "weightOf",
+              args: [address],
+            }),
+          ]);
+          const meta = byAddress.get(address.toLowerCase());
+          return {
+            address,
+            agentId: meta?.agentId,
+            methodology: meta?.methodology,
+            stake: agent.stake,
+            reputationBps: agent.reputation,
+            weight: weight as bigint,
+            roundsSeen: agent.roundsSeen,
+            roundsAccurate: agent.roundsAccurate,
+            roundsSlashed: agent.roundsSlashed,
+            active: agent.active,
+            metadataURI: agent.metadataURI,
+          };
+        }),
+      );
+
+      // Current round with per-agent submissions.
+      let round: RoundView | null = null;
+      if ((currentRoundId as bigint) > 0n) {
+        const roundId = currentRoundId as bigint;
+        const [raw, stateNum] = await Promise.all([
+          pub.readContract({
+            address: deployment.consensusRound,
+            abi: consensusRoundAbi,
+            functionName: "getRound",
+            args: [roundId],
+          }),
+          pub.readContract({
+            address: deployment.consensusRound,
+            abi: consensusRoundAbi,
+            functionName: "roundState",
+            args: [roundId],
+          }),
+        ]);
+
+        const submissions = await Promise.all(
+          raw.committed.map(async (agent) => {
+            const s = await pub.readContract({
+              address: deployment.consensusRound,
+              abi: consensusRoundAbi,
+              functionName: "getSubmission",
+              args: [roundId, agent],
+            });
+            const meta = byAddress.get(agent.toLowerCase());
+            const median = raw.rawMedian;
+            const deviationBps =
+              median > 0n && s.revealed
+                ? Number(((s.price > median ? s.price - median : median - s.price) * 10_000n) / median)
+                : 0;
+            return {
+              agent,
+              agentId: meta?.agentId,
+              methodology: meta?.methodology,
+              price: s.price,
+              weight: s.weight,
+              sourceHash: s.sourceHash,
+              revealed: s.revealed,
+              slashed: s.slashed,
+              deviationBps,
+            };
+          }),
+        );
+
+        round = {
+          roundId,
+          state: ROUND_STATE[Number(stateNum)] ?? "Unknown",
+          openedAt: Number(raw.openedAt),
+          commitDeadline: Number(raw.commitDeadline),
+          revealDeadline: Number(raw.revealDeadline),
+          rawMedian: raw.rawMedian,
+          finalPrice: raw.finalPrice,
+          capped: raw.capped,
+          committed: raw.committed,
+          revealed: raw.revealed,
+          submissions,
+        };
+      }
+
+      const history = (await pub.readContract({
+        address: deployment.priceFeed,
+        abi: priceFeedAbi,
+        functionName: "recentHistory",
+        args: [assetId, 24n],
+      })) as readonly {
+        price: bigint;
+        roundId: bigint;
+        // uint64 crosses the ABI boundary as bigint; narrowed to number below.
+        finalizedAt: bigint;
+        maturesAt: bigint;
+        disputed: boolean;
+        voided: boolean;
+      }[];
+
+      // latestPrice reverts by design when nothing safe is servable. That is a state
+      // worth surfacing, not an error to swallow.
+      let latestPrice: SwarmState["latestPrice"] = null;
+      let priceUnavailableReason: string | null = null;
+      try {
+        const [price, roundId, updatedAt] = await pub.readContract({
+          address: deployment.priceFeed,
+          abi: priceFeedAbi,
+          functionName: "latestPrice",
+          args: [assetId],
+        });
+        latestPrice = {price, roundId, updatedAt: Number(updatedAt)};
+      } catch {
+        const newest = history.at(-1);
+        priceUnavailableReason = !newest
+          ? "No round has produced a price yet."
+          : newest.disputed
+            ? "The newest price is under dispute and cannot be consumed."
+            : Math.floor(Date.now() / 1000) < newest.maturesAt
+              ? "The newest price is still provisional — inside its dispute window."
+              : "No price is currently within its staleness bound.";
+      }
+
+      const vault = deployment.collateralVault
+        ? {
+            maxLtvBps: await pub.readContract({
+              address: deployment.collateralVault,
+              abi: vaultAbi,
+              functionName: "maxLtvBps",
+            }),
+            liquidationThresholdBps: await pub.readContract({
+              address: deployment.collateralVault,
+              abi: vaultAbi,
+              functionName: "liquidationThresholdBps",
+            }),
+            totalCollateral: await pub.readContract({
+              address: deployment.collateralVault,
+              abi: vaultAbi,
+              functionName: "totalCollateral",
+            }),
+            totalDebt: await pub.readContract({
+              address: deployment.collateralVault,
+              abi: vaultAbi,
+              functionName: "totalDebt",
+            }),
+          }
+        : null;
+
+      setState({
+        deployment,
+        methodologies: asset.methodologies,
+        agents,
+        round,
+        history: history.map((h) => ({
+          price: h.price,
+          roundId: h.roundId,
+          finalizedAt: Number(h.finalizedAt),
+          maturesAt: Number(h.maturesAt),
+          disputed: h.disputed,
+          voided: h.voided,
+        })),
+        latestPrice,
+        priceUnavailableReason,
+        config: {
+          maxDeviationBps: Number(config[1]),
+          outlierThresholdBps: Number(config[2]),
+          minQuorum: Number(config[3]),
+        },
+        totals: {
+          staked: totalStaked as bigint,
+          slashPool: slashPool as bigint,
+          minStake: minStake as bigint,
+          roundCount: roundCount as bigint,
+        },
+        vault,
+        loading: false,
+        error: null,
+      });
+    } catch (err) {
+      setState((s) => ({...s, loading: false, error: err instanceof Error ? err.message : String(err)}));
+    }
+  }, [chainId]);
+
+  useEffect(() => {
+    void refresh();
+    const timer = setInterval(() => void refresh(), pollMs);
+    return () => clearInterval(timer);
+  }, [refresh, pollMs]);
+
+  return {...state, refresh};
+}
+
+export const fmtEther = (v: bigint, dp = 4) => Number(formatEther(v)).toFixed(dp);
+export const fmtUsd = (wei: bigint) =>
+  `$${Number(formatEther(wei)).toLocaleString(undefined, {maximumFractionDigits: 0})}`;
