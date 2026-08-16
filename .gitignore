@@ -1,0 +1,39 @@
+# Secrets — never commit. See .env.example for the shape.
+.env
+.env.*
+!.env.example
+*.key
+keys/
+deployments/*.local.json
+
+# Foundry
+contracts/out/
+contracts/cache/
+contracts/broadcast/*/dry-run/
+contracts/.gas-snapshot.tmp
+
+# Node
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+.npm/
+.pnpm-store/
+
+# Agent runtime state (SQLite database + logs)
+agents/data/*.db
+agents/data/*.db-journal
+agents/data/*.db-wal
+agents/data/*.db-shm
+agents/logs/
+
+# Frontend
+web/dist/
+web/.vite/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
