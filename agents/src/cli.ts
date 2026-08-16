@@ -8,6 +8,9 @@
  *   node src/cli.ts round                  run one full valuation round
  *   node src/cli.ts round --rogue income      one agent on a corrupted data feed
  *   node src/cli.ts round --rogue income,cost  several — demonstrates the deviation cap
+ *   node src/cli.ts keeper                 run rounds forever, keeping the price current
+ *   node src/cli.ts keeper --every 900     interval in seconds (default 600, minimum 30)
+ *   node src/cli.ts mint                   issue $SWARM bonds to every agent
  *   node src/cli.ts verify <sourceHash>    recompute an agent's provenance hash
  *   node src/cli.ts lending                exercise the lending market against the feed
  */
@@ -25,6 +28,7 @@ import {
   type AgentId,
 } from "./config.ts";
 import {runRound} from "./orchestrator.ts";
+import {startKeeper} from "./keeper.ts";
 import {ensureRegistered} from "./agent.ts";
 import {METHODOLOGIES} from "./methodologies.ts";
 import {availableTransports} from "./llm.ts";
@@ -45,6 +49,10 @@ async function main() {
       return register();
     case "round":
       return round();
+    case "keeper":
+      return keeper();
+    case "mint":
+      return mint(args[0]);
     case "verify":
       return verify(args[0]);
     case "lending":
@@ -58,6 +66,8 @@ async function main() {
           "  fund [amount]          send native gas + bond funding to each agent",
           "  register               bond every agent into the registry",
           "  round [--rogue a,b]    run one full valuation round",
+          "  keeper [--every N]     run rounds forever (N seconds between rounds)",
+          "  mint [amount]          issue $SWARM bonds to every agent",
           "  verify <sourceHash>    recompute an agent's provenance hash",
           "  lending                exercise the lending market against the feed",
           "",
@@ -317,3 +327,128 @@ main().catch((err) => {
   console.error(`\n${err instanceof Error ? err.message : String(err)}`);
   process.exit(1);
 });
+
+
+// -----------------------------------------------------------------------------
+
+/**
+ * Runs rounds until interrupted.
+ *
+ * This is what turns SwarmNAV from a thing you demo into a feed that stays current. It is
+ * deliberately a foreground process rather than a daemon: an operator watching the log is
+ * the supervision, and anything longer-lived belongs to systemd or a container runtime
+ * that already knows how to restart it.
+ */
+async function keeper() {
+  if (!isDeployed()) {
+    console.error(`No deployment for chain ${CHAIN_ID}. Deploy first.`);
+    process.exit(1);
+  }
+
+  const transports = await availableTransports();
+  if (transports.length === 0) {
+    console.error(
+      "No inference transport available. SwarmNAV performs real model inference and will\n" +
+        "not fabricate a valuation. Set ANTHROPIC_API_KEY, or sign in to the Claude CLI.",
+    );
+    process.exit(1);
+  }
+
+  const everyIdx = args.indexOf("--every");
+  const every = everyIdx >= 0 ? Number(args[everyIdx + 1]) : 600;
+  if (!Number.isFinite(every) || every <= 0) {
+    console.error("--every takes a positive number of seconds");
+    process.exit(1);
+  }
+
+  const rogueIdx = args.indexOf("--rogue");
+  const rogueAgents =
+    rogueIdx >= 0
+      ? (args[rogueIdx + 1] ?? "")
+          .split(",")
+          .map((a) => a.trim())
+          .filter(Boolean)
+      : [];
+  const unknown = rogueAgents.filter((a) => !AGENT_IDS.includes(a as AgentId));
+  if (unknown.length > 0) {
+    console.error(`unknown agent(s): ${unknown.join(", ")}. Known: ${AGENT_IDS.join(", ")}`);
+    process.exit(1);
+  }
+
+  const maxIdx = args.indexOf("--rounds");
+  const maxRounds = maxIdx >= 0 ? Number(args[maxIdx + 1]) : undefined;
+
+  console.log(`\nSwarmNAV keeper — ${network().name} (chain ${CHAIN_ID})`);
+  console.log(`inference: ${transports.join(", ")}`);
+  console.log(`interval : ${Math.max(every, 30)}s`);
+  console.log(`press ctrl-c to stop after the current round\n`);
+
+  const handle = startKeeper({
+    intervalSeconds: every,
+    maxRounds,
+    rogueAgents: rogueAgents as AgentId[],
+  });
+
+  let stopping = false;
+  for (const sig of ["SIGINT", "SIGTERM"] as const) {
+    process.on(sig, () => {
+      if (stopping) {
+        console.log("\nsecond signal — exiting now");
+        process.exit(130);
+      }
+      stopping = true;
+      console.log(`\n${sig} received`);
+      handle.stop();
+    });
+  }
+
+  await handle.done;
+}
+
+/**
+ * Issues $SWARM bonds to every configured agent.
+ *
+ * Separate from `fund`, which sends the gas asset. Two different assets do two different
+ * jobs — gas pays for transactions, $SWARM is what an agent stands to lose — and collapsing
+ * them into one command is how an operator ends up with agents that can transact but not
+ * bond, or the reverse.
+ */
+async function mint(amountArg?: string) {
+  const d = loadDeployment();
+  const amount = parseEther(amountArg ?? "100");
+
+  const wallets = AGENT_IDS.map((id) => agentAddress(id));
+  console.log(`\nissuing ${formatEther(amount)} SWARM to ${wallets.length} agents`);
+  console.log(`token ${d.swarmToken}\n`);
+
+  const receipt = await send(deployerKey(), {
+    address: d.swarmToken,
+    abi: ABI.swarmToken,
+    functionName: "fundAgents",
+    args: [wallets, amount],
+  });
+  console.log(`  ${explorerTx(receipt.hash)}`);
+
+  const pub = publicClient();
+  for (const id of AGENT_IDS) {
+    const bal = (await pub.readContract({
+      address: d.swarmToken,
+      abi: ABI.swarmToken,
+      functionName: "balanceOf",
+      args: [agentAddress(id)],
+    })) as bigint;
+    console.log(`  ${id.padEnd(7)} ${formatEther(bal)} SWARM`);
+  }
+
+  // A bond nothing backs is not a bond, so report the coverage rather than let the
+  // operator assume it.
+  const backing = (await pub.readContract({
+    address: d.swarmRedeemer,
+    abi: ABI.swarmRedeemer,
+    functionName: "backingBps",
+  })) as bigint;
+  console.log(`\nredeemer backing: ${(Number(backing) / 100).toFixed(1)}% of circulating SWARM`);
+  if (backing < 10_000n) {
+    console.log(`  fund ${d.swarmRedeemer} with ${sym()} to deepen the floor.`);
+  }
+}

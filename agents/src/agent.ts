@@ -171,7 +171,14 @@ export async function reveal(run: AgentSubmission): Promise<Hex> {
   return hash;
 }
 
-/** Registers an agent with its bond, if it is not already registered. */
+/**
+ * Registers an agent with its bond, if it is not already registered.
+ *
+ * The bond is $SWARM, so this is a two-step: approve the registry, then register. The
+ * approval is set to exactly what is being bonded rather than an unlimited allowance —
+ * these keys sit on an operator's machine running unattended, and an infinite approval to
+ * any contract is a standing liability for no convenience worth having.
+ */
 export async function ensureRegistered(agentId: AgentId): Promise<"registered" | "already" | "topped-up"> {
   const d = loadDeployment();
   const pub = publicClient();
@@ -191,29 +198,80 @@ export async function ensureRegistered(agentId: AgentId): Promise<"registered" |
   })) as bigint;
 
   if (agent.registeredAt === 0n) {
-    await send(
-      agentKey(agentId),
-      {
-        address: d.agentRegistry,
-        abi: ABI.agentRegistry,
-        functionName: "register",
-        args: [METHODOLOGIES[agentId].metadataURI],
-        value: minStake,
-      },
-    );
+    // Bond the whole balance the operator issued to this agent, never less than the floor.
+    // Bonding only the minimum would leave an agent one slash from ejection on its first
+    // wrong round, which is a harsher cliff than the reputation system intends.
+    const held = await swarmBalance(agentId);
+    const bond = held > minStake ? held : minStake;
+    if (held < bond) throw new InsufficientBond(agentId, held, bond, d.swarmToken);
+
+    await approveRegistry(agentId, bond);
+    await send(agentKey(agentId), {
+      address: d.agentRegistry,
+      abi: ABI.agentRegistry,
+      functionName: "register",
+      args: [METHODOLOGIES[agentId].metadataURI, bond],
+    });
     return "registered";
   }
 
   // Slashed below the bond floor: top back up so the agent can participate again.
   if (!agent.active && agent.stake < minStake) {
+    const wanted = minStake - agent.stake + minStake / 2n;
+    const held = await swarmBalance(agentId);
+    const top = held < wanted ? held : wanted;
+    if (top + agent.stake < minStake) {
+      throw new InsufficientBond(agentId, held, minStake - agent.stake, d.swarmToken);
+    }
+
+    await approveRegistry(agentId, top);
     await send(agentKey(agentId), {
       address: d.agentRegistry,
       abi: ABI.agentRegistry,
       functionName: "addStake",
-      value: minStake - agent.stake + minStake / 2n,
+      args: [top],
     });
     return "topped-up";
   }
 
   return "already";
+}
+
+/** An agent holding too little $SWARM to bond. Named so the operator knows what to mint. */
+export class InsufficientBond extends Error {
+  agentId: AgentId;
+  held: bigint;
+  needed: bigint;
+  token: string;
+
+  constructor(agentId: AgentId, held: bigint, needed: bigint, token: string) {
+    super(
+      `${agentId} holds ${held} SWARM but needs ${needed} to bond. ` +
+        `Issue it from ${token} (SwarmToken.fundAgents), then re-run.`,
+    );
+    this.agentId = agentId;
+    this.held = held;
+    this.needed = needed;
+    this.token = token;
+  }
+}
+
+export async function swarmBalance(agentId: AgentId): Promise<bigint> {
+  const d = loadDeployment();
+  return (await publicClient().readContract({
+    address: d.swarmToken,
+    abi: ABI.swarmToken,
+    functionName: "balanceOf",
+    args: [agentAddress(agentId)],
+  })) as bigint;
+}
+
+async function approveRegistry(agentId: AgentId, amount: bigint): Promise<void> {
+  const d = loadDeployment();
+  await send(agentKey(agentId), {
+    address: d.swarmToken,
+    abi: ABI.swarmToken,
+    functionName: "approve",
+    args: [d.agentRegistry, amount],
+  });
 }

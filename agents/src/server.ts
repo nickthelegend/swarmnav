@@ -24,6 +24,7 @@ import {
   type AgentId,
 } from "./config.ts";
 import {RoundAlreadyRunning, activeRun, lastRun, startRound, subscribe} from "./roundRunner.ts";
+import {keeperState, startKeeper} from "./keeper.ts";
 import {allSubmissions, recentRounds, submissionByHash, submissionsForRound} from "./db.ts";
 import {COMPARABLE_SALES, PROPERTY, SHARES_OUTSTANDING} from "./data/property.ts";
 import {METHODOLOGIES} from "./methodologies.ts";
@@ -42,11 +43,15 @@ const routes: Record<string, (url: URL) => unknown | Promise<unknown>> = {
       deployed: isDeployed(),
       inferenceTransports: await availableTransports(),
       canRunRounds: (await availableTransports()).length > 0 && isDeployed(),
+      keeper: keeperState(),
       round: run
         ? {runId: run.runId, status: run.status, startedAt: run.startedAt, rogueAgents: run.rogueAgents}
         : null,
     };
   },
+
+  /** Whether the price is maintaining itself, and when the next round is due. */
+  "/api/keeper": () => keeperState(),
 
   /** Full transcript of the most recent run, for a client that arrives late. */
   "/api/round/status": () => {
@@ -74,6 +79,7 @@ const routes: Record<string, (url: URL) => unknown | Promise<unknown>> = {
       agentAddresses,
       explorer: network().explorer,
       symbol: network().symbol,
+      stakeSymbol: "SWARM",
     };
   },
 
@@ -162,6 +168,9 @@ function stripPayload<T extends {payload?: string}>(row: T): Omit<T, "payload"> 
  */
 const ALLOWED_ORIGIN = process.env.SWARMNAV_ALLOWED_ORIGIN ?? "*";
 
+/** Held so a stop request can reach the loop the start request created. */
+let keeperHandle: {stop: () => void; done: Promise<void>} | null = null;
+
 const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
   const url = new URL(req.url ?? "/", `http://localhost:${API_PORT}`);
 
@@ -207,6 +216,51 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
       }
       return void json(res, 500, {error: err instanceof Error ? err.message : String(err)});
     }
+  }
+
+  // ---- keeper --------------------------------------------------------------
+  if (url.pathname === "/api/keeper/start" && req.method === "POST") {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+
+    let intervalSeconds = 600;
+    let rogueAgents: AgentId[] = [];
+    if (body.trim()) {
+      try {
+        const parsed = JSON.parse(body) as {intervalSeconds?: number; rogueAgents?: string[]};
+        if (parsed.intervalSeconds != null) intervalSeconds = Number(parsed.intervalSeconds);
+        rogueAgents = (parsed.rogueAgents ?? []) as AgentId[];
+      } catch {
+        return void json(res, 400, {error: "body must be JSON"});
+      }
+    }
+    if (!Number.isFinite(intervalSeconds) || intervalSeconds <= 0) {
+      return void json(res, 400, {error: "intervalSeconds must be a positive number"});
+    }
+    const unknown = rogueAgents.filter((a) => !AGENT_IDS.includes(a));
+    if (unknown.length > 0) return void json(res, 400, {error: `unknown agent(s): ${unknown.join(", ")}`});
+
+    if (!isDeployed()) return void json(res, 409, {error: `no deployment for chain ${CHAIN_ID}`});
+    if ((await availableTransports()).length === 0) {
+      return void json(res, 409, {
+        error:
+          "No inference transport available. SwarmNAV performs real model inference and will not " +
+          "fabricate a valuation. Set ANTHROPIC_API_KEY, or sign in to the Claude CLI.",
+      });
+    }
+
+    try {
+      keeperHandle = startKeeper({intervalSeconds, rogueAgents});
+      return void json(res, 202, keeperState());
+    } catch (err) {
+      return void json(res, 409, {error: err instanceof Error ? err.message : String(err)});
+    }
+  }
+
+  if (url.pathname === "/api/keeper/stop" && req.method === "POST") {
+    if (!keeperHandle) return void json(res, 409, {error: "keeper is not running"});
+    keeperHandle.stop();
+    return void json(res, 202, keeperState());
   }
 
   // ---- live progress -------------------------------------------------------
@@ -270,6 +324,8 @@ server.listen(API_PORT, () => {
   console.log(`  chain ${CHAIN_ID} (${network().name})`);
   for (const route of Object.keys(routes)) console.log(`  GET  ${route}`);
   console.log(`  POST /api/round/run`);
+  console.log(`  POST /api/keeper/start   {intervalSeconds, rogueAgents}`);
+  console.log(`  POST /api/keeper/stop`);
   console.log(`  GET  /api/round/stream   (server-sent events)`);
 });
 

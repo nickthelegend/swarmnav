@@ -6,7 +6,7 @@ import {RWAShareToken, USDX} from "../src/examples/DemoAssets.sol";
 import {RWACollateralVault} from "../src/examples/RWACollateralVault.sol";
 import {PriceFeed} from "../src/PriceFeed.sol";
 
-/// @notice End-to-end: a real lending market whose collateral is valued only by the agent swarm.
+/// @notice End-to-end: a real lending market whose collateral is valued only by the agent agentSet.
 /// @dev This is spec example 1 made executable. The borrower never self-reports an appraisal;
 ///      every number the vault acts on traces back to a finalized SwarmNAV round.
 contract IntegrationTest is Base {
@@ -23,7 +23,7 @@ contract IntegrationTest is Base {
 
     uint256 internal constant COLLATERAL_UNITS = 10e18;
 
-    address[] internal swarm;
+    address[] internal agentSet;
 
     function setUp() public override {
         super.setUp();
@@ -43,14 +43,14 @@ contract IntegrationTest is Base {
         vault.fund(30_000_000e18);
         vm.stopPrank();
 
-        swarm = _newAgents(4, MIN_STAKE);
+        agentSet = _newAgents(4, MIN_STAKE);
     }
 
     /// @dev Advances one full valuation round at `price` and lets it mature past the dispute
     ///      window so the vault is allowed to consume it.
     function _swarmValues(uint256 price) internal returns (uint256 roundId) {
         uint256[] memory prices = _uints(price, price, price, price);
-        roundId = _runRound(swarm, prices);
+        roundId = _runRound(agentSet, prices);
         vm.warp(block.timestamp + MAX_AGE / 8 + 1);
     }
 
@@ -74,7 +74,7 @@ contract IntegrationTest is Base {
         vm.stopPrank();
 
         // Round finalizes, but we deliberately do NOT wait out the dispute window.
-        _runRound(swarm, _uints(BASE_PRICE, BASE_PRICE, BASE_PRICE, BASE_PRICE));
+        _runRound(agentSet, _uints(BASE_PRICE, BASE_PRICE, BASE_PRICE, BASE_PRICE));
 
         vm.prank(borrower);
         vm.expectRevert(abi.encodeWithSelector(PriceFeed.NoPriceAvailable.selector, ASSET));
@@ -87,7 +87,7 @@ contract IntegrationTest is Base {
         vault.deposit(COLLATERAL_UNITS);
         vm.stopPrank();
 
-        uint256 roundId = _runRound(swarm, _uints(BASE_PRICE, BASE_PRICE, BASE_PRICE, BASE_PRICE));
+        uint256 roundId = _runRound(agentSet, _uints(BASE_PRICE, BASE_PRICE, BASE_PRICE, BASE_PRICE));
 
         address challenger = makeAddr("vault-challenger");
         vm.deal(challenger, 10 ether);
@@ -109,7 +109,7 @@ contract IntegrationTest is Base {
         vault.deposit(COLLATERAL_UNITS);
 
         uint256 collateralValue = vault.collateralValueOf(borrower);
-        assertEq(collateralValue, 19_500_000e18, "10 shares at the swarm's 1.95M consensus");
+        assertEq(collateralValue, 19_500_000e18, "10 shares at the agentSet's 1.95M consensus");
 
         uint256 ceiling = vault.availableToBorrow(borrower);
         assertEq(ceiling, 9_750_000e18, "50% LTV ceiling");
@@ -132,7 +132,7 @@ contract IntegrationTest is Base {
     }
 
     /// @dev The headline integration scenario. The property loses a third of its value, the
-    ///      swarm marks it down, and a position becomes liquidatable with no human involved.
+    ///      agentSet marks it down, and a position becomes liquidatable with no human involved.
     ///      Critically, it takes SEVERAL rounds: the deviation cap means no single round of
     ///      agent output can push a borrower into liquidation, which is exactly the property
     ///      that makes an AI-driven oracle safe to lend against.

@@ -7,6 +7,8 @@ import {console2} from "forge-std/console2.sol";
 import {AgentRegistry} from "../src/AgentRegistry.sol";
 import {ConsensusRound} from "../src/ConsensusRound.sol";
 import {PriceFeed} from "../src/PriceFeed.sol";
+import {SwarmToken} from "../src/SwarmToken.sol";
+import {SwarmRedeemer} from "../src/SwarmRedeemer.sol";
 import {RWAShareToken, USDX} from "../src/examples/DemoAssets.sol";
 import {RWACollateralVault} from "../src/examples/RWACollateralVault.sol";
 import {IPriceFeed} from "../src/interfaces/IPriceFeed.sol";
@@ -35,6 +37,10 @@ contract Deploy is Script {
         uint32 maxDeviationBps;
         uint32 outlierThresholdBps;
         uint32 minQuorum;
+        uint256 swarmCap;
+        uint256 redeemRateWeiPerToken;
+        uint256 agentBond;
+        uint256 redeemerSeed;
     }
 
     function run() external {
@@ -56,7 +62,12 @@ contract Deploy is Script {
         vm.startBroadcast(pk);
 
         PriceFeed feed = new PriceFeed(deployer, p.disputeBond);
-        AgentRegistry registry = new AgentRegistry(deployer, p.minStake, p.unbondingPeriod);
+        // $SWARM is the bond. Deploying it here rather than funding four wallets with the
+        // gas asset is what keeps a mainnet launch to the cost of gas.
+        SwarmToken swarm = new SwarmToken(deployer, p.swarmCap);
+        SwarmRedeemer redeemer = new SwarmRedeemer(deployer, swarm, p.redeemRateWeiPerToken);
+
+        AgentRegistry registry = new AgentRegistry(deployer, swarm, p.minStake, p.unbondingPeriod);
         ConsensusRound consensus =
             new ConsensusRound(deployer, address(registry), address(feed), p.commitWindow, p.revealWindow);
 
@@ -67,6 +78,18 @@ contract Deploy is Script {
             ASSET_ID, ASSET_DESCRIPTION, p.maxAge, p.maxDeviationBps, p.outlierThresholdBps, p.minQuorum
         );
         feed.setDisputeWindow(ASSET_ID, p.disputeWindow);
+
+        // Seed the redemption floor and distribute bonds. Doing both at deploy time means an
+        // operator never has a window where agents hold a bond nothing stands behind.
+        if (p.redeemerSeed > 0) redeemer.fund{value: p.redeemerSeed}();
+
+        address[] memory agentWallets = _agentWallets();
+        if (agentWallets.length > 0) {
+            swarm.fundAgents(agentWallets, p.agentBond);
+            console2.log("funded agents with SWARM:", agentWallets.length);
+        } else {
+            console2.log("no AGENT_*_ADDRESS in env - mint SWARM to agents before running a round");
+        }
 
         // The demo consumer: a real lending market collateralised by the asset above.
         RWAShareToken shares = new RWAShareToken("Austin Office 001 Shares", "AUS001", ASSET_ID, deployer);
@@ -105,7 +128,9 @@ contract Deploy is Script {
                 shares: address(shares),
                 usdx: address(usdx),
                 vault: address(vault),
-                aggregator: address(aggregator)
+                aggregator: address(aggregator),
+                swarm: address(swarm),
+                redeemer: address(redeemer)
             }),
             p
         );
@@ -113,19 +138,55 @@ contract Deploy is Script {
 
     /// @dev Windows are much shorter on testnet so a live demo round completes in under a
     ///      minute; mainnet uses timings appropriate to an asset class that revalues slowly.
+    /**
+     * @notice Agent wallets to fund with $SWARM, read from the environment.
+     * @dev Optional by design: a deployment on a machine that does not hold the agent keys
+     *      still succeeds and simply says so, rather than failing at the last step with a
+     *      stack already deployed.
+     */
+    function _agentWallets() internal view returns (address[] memory out) {
+        string[4] memory names = [
+            "AGENT_COMPS_ADDRESS",
+            "AGENT_INCOME_ADDRESS",
+            "AGENT_COST_ADDRESS",
+            "AGENT_MACRO_ADDRESS"
+        ];
+
+        address[] memory found = new address[](names.length);
+        uint256 n;
+        for (uint256 i; i < names.length; ++i) {
+            address a = vm.envOr(names[i], address(0));
+            if (a != address(0)) found[n++] = a;
+        }
+
+        out = new address[](n);
+        for (uint256 i; i < n; ++i) out[i] = found[i];
+    }
+
     function _params() internal view returns (Params memory p) {
         if (block.chainid == 677) {
-            // BOT Chain mainnet. Real BOT at stake, so bonds stay small but non-trivial.
-            p.minStake = 0.05 ether;
+            // BOT Chain mainnet. Bonds are $SWARM, so the size is set by what a meaningful
+            // slash should cost at the redemption rate rather than by what BOT the operator
+            // can afford to lock up.
+            p.minStake = 50 ether; // 50 SWARM
             p.unbondingPeriod = 1 days;
             p.commitWindow = 90;
             p.revealWindow = 180;
             p.maxAge = 24 hours;
             p.disputeWindow = 30 minutes;
             p.disputeBond = 0.02 ether;
+
+            // A bond has to be worth something for slashing to deter anything. The rate
+            // fixes what one $SWARM redeems for; the seed is the BOT actually behind it on
+            // day one. Both are deliberately modest — the honest claim is a partially
+            // backed bond whose coverage the interface reports, not a fully backed one.
+            p.swarmCap = 1_000_000 ether;
+            p.redeemRateWeiPerToken = 0.0001 ether; // 1 SWARM -> 0.0001 BOT
+            p.agentBond = 100 ether; // 100 SWARM per agent
+            p.redeemerSeed = 0.05 ether;
         } else {
             // BOT Chain testnet (968) and local anvil.
-            p.minStake = 0.25 ether;
+            p.minStake = 50 ether; // 50 SWARM
             p.unbondingPeriod = 1 hours;
             // Long enough for every agent to land its commit transaction, but short
             // enough that a live demo round completes in about a minute.
@@ -134,6 +195,11 @@ contract Deploy is Script {
             p.maxAge = 6 hours;
             p.disputeWindow = 60;
             p.disputeBond = 0.05 ether;
+
+            p.swarmCap = 1_000_000 ether;
+            p.redeemRateWeiPerToken = 0.0001 ether;
+            p.agentBond = 100 ether;
+            p.redeemerSeed = 0.1 ether;
         }
 
         // How far the POSTED price may move in one round. 10% is the circuit breaker
@@ -189,6 +255,8 @@ contract Deploy is Script {
         address usdx;
         address vault;
         address aggregator;
+        address swarm;
+        address redeemer;
     }
 
     function _writeManifest(Deployed memory d, Params memory p) internal {
@@ -202,6 +270,8 @@ contract Deploy is Script {
         vm.serializeAddress(key, "usdx", d.usdx);
         vm.serializeAddress(key, "collateralVault", d.vault);
         vm.serializeAddress(key, "aggregatorV3", d.aggregator);
+        vm.serializeAddress(key, "swarmToken", d.swarm);
+        vm.serializeAddress(key, "swarmRedeemer", d.redeemer);
         vm.serializeBytes32(key, "assetId", ASSET_ID);
         vm.serializeString(key, "assetDescription", ASSET_DESCRIPTION);
         vm.serializeUint(key, "minStake", p.minStake);

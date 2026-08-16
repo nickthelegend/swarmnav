@@ -203,7 +203,7 @@ contract AdversarialTest is Base {
         vm.expectRevert(
             abi.encodeWithSelector(AgentRegistry.StakeBelowMinimum.selector, MIN_STAKE - 1, MIN_STAKE)
         );
-        registry.register{value: MIN_STAKE - 1}("ipfs://cheap-sybil");
+        registry.register("ipfs://cheap-sybil", MIN_STAKE - 1);
     }
 
     /// @dev Sybils are strictly worse than one honest agent, because every identity restarts at

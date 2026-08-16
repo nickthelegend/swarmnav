@@ -22,7 +22,7 @@ import {
   type AgentId,
 } from "./config.ts";
 import {buildContext, METHODOLOGIES} from "./methodologies.ts";
-import {commit, ensureRegistered, prepareSubmission, research, reveal} from "./agent.ts";
+import {commit, ensureRegistered, prepareSubmission, research, reveal, swarmBalance} from "./agent.ts";
 import {upsertRound} from "./db.ts";
 import {SHARES_OUTSTANDING} from "./data/property.ts";
 
@@ -365,19 +365,48 @@ async function preflight(ids: AgentId[], emit: RoundEmitter): Promise<void> {
     functionName: "minStake",
   })) as bigint;
 
-  const short: string[] = [];
-  for (const id of ids) {
-    const balance = await pub.getBalance({address: agentAddress(id)});
-    // Enough for a bond if unregistered, plus commit and reveal gas.
-    if (balance < minStake / 4n) short.push(`${id} (${formatEther(balance)})`);
-  }
-  const deployerBalance = await pub.getBalance({address: walletFor(deployerKey()).account.address});
-  if (deployerBalance < 10n ** 16n) short.push(`deployer (${formatEther(deployerBalance)})`);
+  // Two different assets have to be present, and confusing them wastes an operator's time:
+  // gas is paid in the native coin, the bond is posted in $SWARM.
+  const noGas: string[] = [];
+  const noBond: string[] = [];
 
-  if (short.length > 0) {
+  for (const id of ids) {
+    const gas = await pub.getBalance({address: agentAddress(id)});
+    // Commit and reveal, plus an approval if this agent is not bonded yet.
+    if (gas < 10n ** 15n) noGas.push(`${id} (${formatEther(gas)} ${network().symbol})`);
+
+    const registered = (await pub.readContract({
+      address: d.agentRegistry,
+      abi: ABI.agentRegistry,
+      functionName: "getAgent",
+      args: [agentAddress(id)],
+    })) as {stake: bigint; registeredAt: bigint};
+
+    if (registered.stake < minStake) {
+      const held = await swarmBalance(id);
+      if (held + registered.stake < minStake) {
+        noBond.push(`${id} (holds ${formatEther(held)} SWARM, needs ${formatEther(minStake)})`);
+      }
+    }
+  }
+
+  const deployerBalance = await pub.getBalance({address: walletFor(deployerKey()).account.address});
+  if (deployerBalance < 10n ** 16n) {
+    noGas.push(`deployer (${formatEther(deployerBalance)} ${network().symbol})`);
+  }
+
+  if (noGas.length > 0) {
     const msg =
-      `Insufficient ${network().symbol} to run a round: ${short.join(", ")}. ` +
+      `Insufficient ${network().symbol} for gas: ${noGas.join(", ")}. ` +
       (CHAIN_ID === 968 ? "Top up at https://faucet.botchain.ai/basic" : "Fund these accounts first.");
+    emit({kind: "log", level: "error", message: msg});
+    throw new Error(msg);
+  }
+
+  if (noBond.length > 0) {
+    const msg =
+      `Agents cannot post a bond: ${noBond.join(", ")}. ` +
+      `Issue $SWARM from ${d.swarmToken} (SwarmToken.fundAgents), then re-run.`;
     emit({kind: "log", level: "error", message: msg});
     throw new Error(msg);
   }

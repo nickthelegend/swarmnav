@@ -18,14 +18,14 @@ contract AgentRegistryTest is Base {
         assertEq(a.reputation, registry.repBootstrap(), "starts at the bootstrap floor");
         assertTrue(a.active, "active on registration");
         assertEq(registry.totalStaked(), MIN_STAKE, "accounting updated");
-        assertEq(address(registry).balance, MIN_STAKE, "contract actually holds the bond");
+        assertEq(swarm.balanceOf(address(registry)), MIN_STAKE, "contract actually holds the bond");
     }
 
     function test_CannotRegisterTwice() public {
         address agent = _newAgent("a", MIN_STAKE);
         vm.prank(agent);
         vm.expectRevert(AgentRegistry.AlreadyRegistered.selector);
-        registry.register{value: MIN_STAKE}("ipfs://again");
+        registry.register("ipfs://again", MIN_STAKE);
     }
 
     function test_AddStakeIncreasesWeight() public {
@@ -33,7 +33,7 @@ contract AgentRegistryTest is Base {
         uint256 before = registry.weightOf(agent);
 
         vm.prank(agent);
-        registry.addStake{value: 3 ether}();
+        registry.addStake(3 ether);
 
         assertEq(_stake(agent), MIN_STAKE + 3 ether, "stake grew");
         assertEq(registry.weightOf(agent), before * 4, "weight is linear in stake");
@@ -46,7 +46,7 @@ contract AgentRegistryTest is Base {
         _runRound(agents, _uints(BASE_PRICE, BASE_PRICE, BASE_PRICE, 5_000_000e18));
 
         assertEq(
-            address(registry).balance,
+            swarm.balanceOf(address(registry)),
             registry.totalStaked() + registry.slashPool(),
             "every wei is accounted for in exactly one bucket"
         );
@@ -84,12 +84,12 @@ contract AgentRegistryTest is Base {
         registry.requestUnbond();
 
         vm.warp(block.timestamp + UNBONDING + 1);
-        uint256 before = agent.balance;
+        uint256 before = swarm.balanceOf(agent);
 
         vm.prank(agent);
         registry.withdraw();
 
-        assertEq(agent.balance, before + MIN_STAKE, "bond returned in full");
+        assertEq(swarm.balanceOf(agent), before + MIN_STAKE, "bond returned in full");
         assertEq(registry.totalStaked(), 0, "accounting cleared");
     }
 
@@ -157,7 +157,7 @@ contract AgentRegistryTest is Base {
             _runRound(agents, _uints(BASE_PRICE, BASE_PRICE, BASE_PRICE, BASE_PRICE * 4));
             // Keep it above the minimum bond so it stays eligible.
             vm.prank(agents[3]);
-            registry.addStake{value: 5 ether}();
+            registry.addStake(5 ether);
             vm.deal(agents[3], 100 ether);
         }
 
@@ -193,7 +193,7 @@ contract AgentRegistryTest is Base {
         uint64 damagedRep = _reputation(agents[3]);
 
         vm.prank(agents[3]);
-        registry.addStake{value: 5 ether}();
+        registry.addStake(5 ether);
 
         assertTrue(registry.isActive(agents[3]), "re-bonding restores the seat");
         assertGt(registry.weightOf(agents[3]), 0, "and eligibility to submit");
@@ -294,9 +294,9 @@ contract AgentRegistryTest is Base {
         vm.prank(owner);
         registry.sweepPool(treasury, pool);
 
-        assertEq(treasury.balance, pool, "dust recovered");
+        assertEq(swarm.balanceOf(treasury), pool, "dust recovered");
         assertEq(registry.slashPool(), 0);
-        assertEq(address(registry).balance, registry.totalStaked(), "invariant still holds");
+        assertEq(swarm.balanceOf(address(registry)), registry.totalStaked(), "invariant still holds");
     }
 
     function test_ActiveSetIsCapped() public {
@@ -310,6 +310,6 @@ contract AgentRegistryTest is Base {
         vm.deal(overflow, 10 ether);
         vm.prank(overflow);
         vm.expectRevert(AgentRegistry.ActiveSetFull.selector);
-        registry.register{value: MIN_STAKE}("ipfs://overflow");
+        registry.register("ipfs://overflow", MIN_STAKE);
     }
 }

@@ -6,6 +6,7 @@ import {Test} from "forge-std/Test.sol";
 import {AgentRegistry} from "../src/AgentRegistry.sol";
 import {ConsensusRound} from "../src/ConsensusRound.sol";
 import {PriceFeed} from "../src/PriceFeed.sol";
+import {SwarmToken} from "../src/SwarmToken.sol";
 import {IConsensusRound} from "../src/interfaces/IConsensusRound.sol";
 import {IAgentRegistry} from "../src/interfaces/IAgentRegistry.sol";
 
@@ -14,6 +15,7 @@ abstract contract Base is Test {
     AgentRegistry internal registry;
     ConsensusRound internal consensus;
     PriceFeed internal feed;
+    SwarmToken internal swarm;
 
     address internal owner = makeAddr("owner");
 
@@ -35,12 +37,17 @@ abstract contract Base is Test {
     // A plausible valuation for the demo asset, 18 decimals, USD.
     uint256 internal constant BASE_PRICE = 1_950_000e18;
 
+    /// @dev Generous enough that no test bumps the cap by accident; the cap's own behaviour
+    ///      is tested directly in SwarmToken.t.sol rather than incidentally everywhere.
+    uint256 internal constant SWARM_CAP = 1_000_000_000 ether;
+
     uint256 private saltNonce;
     uint256 private agentSeq;
 
     function setUp() public virtual {
         feed = new PriceFeed(owner, DISPUTE_BOND);
-        registry = new AgentRegistry(owner, MIN_STAKE, UNBONDING);
+        swarm = new SwarmToken(owner, SWARM_CAP);
+        registry = new AgentRegistry(owner, swarm, MIN_STAKE, UNBONDING);
         consensus = new ConsensusRound(owner, address(registry), address(feed), COMMIT_WINDOW, REVEAL_WINDOW);
 
         vm.startPrank(owner);
@@ -61,9 +68,18 @@ abstract contract Base is Test {
 
     function _newAgent(string memory name, uint256 stake) internal returns (address agent) {
         agent = makeAddr(name);
-        vm.deal(agent, stake + 10 ether);
+        _giveSwarm(agent, stake + 100 ether);
         vm.prank(agent);
-        registry.register{value: stake}(string.concat("ipfs://agent/", name));
+        registry.register(string.concat("ipfs://agent/", name), stake);
+    }
+
+    /// @dev Mints $SWARM and pre-approves the registry, which is the two-step an agent
+    ///      operator does once before bonding. Tests care about what happens after that.
+    function _giveSwarm(address who, uint256 amount) internal {
+        vm.prank(owner);
+        swarm.mint(who, amount);
+        vm.prank(who);
+        swarm.approve(address(registry), type(uint256).max);
     }
 
     /// @dev Names are drawn from a monotonic counter so two cohorts in the same test never

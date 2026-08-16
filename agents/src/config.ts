@@ -66,6 +66,9 @@ export interface Deployment {
   rwaShareToken: `0x${string}`;
   usdx: `0x${string}`;
   collateralVault: `0x${string}`;
+  swarmToken: `0x${string}`;
+  swarmRedeemer: `0x${string}`;
+  aggregatorV3?: `0x${string}`;
   assetId: `0x${string}`;
   assetDescription: string;
   minStake: number;

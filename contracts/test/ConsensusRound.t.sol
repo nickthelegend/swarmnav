@@ -136,7 +136,7 @@ contract ConsensusRoundTest is Base {
 
         // Agent tries to amplify itself mid-round.
         vm.prank(agents[0]);
-        registry.addStake{value: 9 ether}();
+        registry.addStake(9 ether);
         assertGt(registry.weightOf(agents[0]), weightAtCommit, "registry weight really did grow");
 
         vm.warp(block.timestamp + COMMIT_WINDOW + 1);
@@ -217,10 +217,10 @@ contract ConsensusRoundTest is Base {
         // And only after the full unbonding period can it take what is left.
         uint256 remaining = _stake(agents[3]);
         vm.warp(block.timestamp + UNBONDING + 1);
-        uint256 balanceBefore = agents[3].balance;
+        uint256 balanceBefore = swarm.balanceOf(agents[3]);
         vm.prank(agents[3]);
         registry.withdraw();
-        assertEq(agents[3].balance, balanceBefore + remaining, "withdraws only the slashed remainder");
+        assertEq(swarm.balanceOf(agents[3]), balanceBefore + remaining, "withdraws only the slashed remainder");
     }
 
     /// @dev Requesting an exit removes an agent's weight immediately, so it cannot cast one

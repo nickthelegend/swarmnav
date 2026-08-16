@@ -74,6 +74,12 @@ export const ABI = {
   get usdx() {
     return abiOf("USDX", "DemoAssets.sol");
   },
+  get swarmToken() {
+    return abiOf("SwarmToken");
+  },
+  get swarmRedeemer() {
+    return abiOf("SwarmRedeemer");
+  },
 };
 
 /**

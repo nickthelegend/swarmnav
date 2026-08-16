@@ -3,11 +3,14 @@ pragma solidity ^0.8.28;
 
 /// @title IAgentRegistry
 /// @notice Identity, stake and reputation for the SwarmNAV valuation agent set.
-/// @dev Stake is denominated in native BOT. BOT is the gas asset on BOT Chain, so
-///      "staked BOT" is literal here rather than a wrapped ERC20 stand-in.
+/// @dev Stake is denominated in $SWARM, an ERC-20 issued by this system and redeemable for
+///      native BOT at a fixed rate. Bonding in a token rather than the gas asset means a
+///      mainnet launch needs gas and nothing else, instead of four real bonds up front. What
+///      makes the bond real rather than theatrical is the redeemer's BOT balance — see
+///      SwarmToken and SwarmRedeemer, which state that argument and its limits in full.
 interface IAgentRegistry {
     /// @param operator      Address that signs submissions for this agent.
-    /// @param stake         Native BOT currently bonded (slashable).
+    /// @param stake         $SWARM currently bonded (slashable).
     /// @param reputation    Accuracy score in basis points, [repFloor, REP_MAX].
     /// @param registeredAt  Registration timestamp.
     /// @param unbondingAt   Timestamp at which a withdrawal becomes claimable; 0 if not unbonding.
@@ -45,8 +48,11 @@ interface IAgentRegistry {
 
     // --- lifecycle -----------------------------------------------------------
 
-    function register(string calldata metadataURI) external payable;
-    function addStake() external payable;
+    /// @dev Requires an ERC-20 allowance to the registry for `amount`.
+    function register(string calldata metadataURI, uint256 amount) external;
+
+    /// @dev Requires an ERC-20 allowance to the registry for `amount`.
+    function addStake(uint256 amount) external;
     function requestUnbond() external;
     function cancelUnbond() external;
     function withdraw() external;
@@ -54,7 +60,7 @@ interface IAgentRegistry {
     // --- consensus hooks (restricted to the ConsensusRound contract) ---------
 
     /// @notice Move `amount` out of an agent's stake into the internal slash pool.
-    /// @dev No native transfer occurs; slashed BOT stays in this contract and changes bucket.
+    /// @dev No token transfer occurs; slashed $SWARM stays in this contract and changes bucket.
     /// @return slashed Amount actually removed (capped at the agent's remaining stake).
     function slash(address agent, uint256 amount, string calldata reason)
         external

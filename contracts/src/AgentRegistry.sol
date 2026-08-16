@@ -4,6 +4,8 @@ pragma solidity ^0.8.28;
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IAgentRegistry} from "./interfaces/IAgentRegistry.sol";
 
 /// @title AgentRegistry
@@ -12,8 +14,11 @@ import {IAgentRegistry} from "./interfaces/IAgentRegistry.sol";
 ///
 /// @dev Three design decisions carry most of the security weight here:
 ///
-///      1. Stake is native BOT. BOT is the gas asset on BOT Chain, so an agent's bond is
-///         the same asset it pays fees in and the same asset it loses when it lies.
+///      1. Stake is $SWARM, an ERC-20 this system issues, capped at construction and
+///         redeemable for native BOT at a fixed rate. Bonding in a token rather than the gas
+///         asset means launching costs gas rather than four funded bonds; the redeemer's BOT
+///         balance is what stops that being a bond in name only. SwarmToken and SwarmRedeemer
+///         carry the full argument, including where it stops holding.
 ///
 ///      2. Consensus weight is LINEAR in stake (`stake * reputation / REP_MAX`). This is
 ///         deliberate. Under a concave weight such as sqrt(stake), splitting one bond across
@@ -22,11 +27,13 @@ import {IAgentRegistry} from "./interfaces/IAgentRegistry.sol";
 ///         at `repBootstrap` (~1% influence) and must earn its way back up over many rounds,
 ///         Sybil splitting is strictly worse than staking once. See edge cases 3.4 and 3.5.
 ///
-///      3. Slashed BOT never leaves this contract. `slash` moves value from an agent's stake
-///         into `slashPool`; `creditFromPool` moves it back out to accurate agents. There are
-///         no native transfers on the settlement path, so there is no reentrancy surface and
-///         no way for settlement to fail on a hostile receiver.
+///      3. Slashed $SWARM never leaves this contract. `slash` moves value from an agent's
+///         stake into `slashPool`; `creditFromPool` moves it back out to accurate agents.
+///         There are no token transfers on the settlement path, so there is no reentrancy
+///         surface and no way for settlement to fail on a hostile receiver.
 contract AgentRegistry is IAgentRegistry, Ownable, ReentrancyGuard, Pausable {
+    using SafeERC20 for IERC20;
+
     // -------------------------------------------------------------------------
     // Constants
     // -------------------------------------------------------------------------
@@ -43,7 +50,11 @@ contract AgentRegistry is IAgentRegistry, Ownable, ReentrancyGuard, Pausable {
     // Configuration
     // -------------------------------------------------------------------------
 
-    /// @notice Minimum native BOT bond required to register.
+    /// @notice The asset an agent bonds. Immutable: a registry that could switch its own
+    ///         stake token mid-life could strand every posted bond in an asset nobody wants.
+    IERC20 public immutable stakeToken;
+
+    /// @notice Minimum $SWARM bond required to register.
     uint256 public minStake;
 
     /// @notice Delay between requesting an exit and being able to withdraw.
@@ -87,7 +98,8 @@ contract AgentRegistry is IAgentRegistry, Ownable, ReentrancyGuard, Pausable {
     /// @dev Stored as index+1 so that zero means "not in the active set".
     mapping(address => uint256) private _activeIndex;
 
-    /// @notice Sum of all agent stakes. `address(this).balance == totalStaked + slashPool`.
+    /// @notice Sum of all agent stakes.
+    ///         INVARIANT: `stakeToken.balanceOf(address(this)) == totalStaked + slashPool`.
     uint256 public totalStaked;
 
     /// @notice Slashed BOT awaiting redistribution to accurate agents.
@@ -129,7 +141,12 @@ contract AgentRegistry is IAgentRegistry, Ownable, ReentrancyGuard, Pausable {
     // Construction
     // -------------------------------------------------------------------------
 
-    constructor(address owner_, uint256 minStake_, uint64 unbondingPeriod_) Ownable(owner_) {
+    constructor(address owner_, IERC20 stakeToken_, uint256 minStake_, uint64 unbondingPeriod_)
+        Ownable(owner_)
+    {
+        if (address(stakeToken_) == address(0)) revert ZeroAddress();
+        stakeToken = stakeToken_;
+
         minStake = minStake_;
         unbondingPeriod = unbondingPeriod_;
 
@@ -147,20 +164,25 @@ contract AgentRegistry is IAgentRegistry, Ownable, ReentrancyGuard, Pausable {
     // -------------------------------------------------------------------------
 
     /// @inheritdoc IAgentRegistry
-    function register(string calldata metadataURI) external payable override whenNotPaused {
+    function register(string calldata metadataURI, uint256 amount)
+        external
+        override
+        nonReentrant
+        whenNotPaused
+    {
         Agent storage a = _agents[msg.sender];
         if (a.registeredAt != 0) revert AlreadyRegistered();
-        if (msg.value < minStake) revert StakeBelowMinimum(msg.value, minStake);
+        if (amount < minStake) revert StakeBelowMinimum(amount, minStake);
         if (_activeAgents.length >= MAX_ACTIVE_AGENTS) revert ActiveSetFull();
 
         a.operator = msg.sender;
-        a.stake = msg.value;
+        a.stake = amount;
         a.reputation = repBootstrap;
         a.registeredAt = uint64(block.timestamp);
         a.active = true;
         a.metadataURI = metadataURI;
 
-        totalStaked += msg.value;
+        totalStaked += amount;
 
         if (!_everRegistered[msg.sender]) {
             _everRegistered[msg.sender] = true;
@@ -168,7 +190,11 @@ contract AgentRegistry is IAgentRegistry, Ownable, ReentrancyGuard, Pausable {
         }
         _addActive(msg.sender);
 
-        emit AgentRegistered(msg.sender, msg.value, repBootstrap, metadataURI);
+        // State first, then the pull. A token with a transfer hook re-entering here finds the
+        // registration already complete rather than half-written.
+        stakeToken.safeTransferFrom(msg.sender, address(this), amount);
+
+        emit AgentRegistered(msg.sender, amount, repBootstrap, metadataURI);
     }
 
     /// @inheritdoc IAgentRegistry
@@ -177,10 +203,18 @@ contract AgentRegistry is IAgentRegistry, Ownable, ReentrancyGuard, Pausable {
     ///      without this an agent slashed once could never participate again despite still
     ///      being registered. Reputation is deliberately NOT restored, so the agent returns
     ///      with the influence its record has earned it and nothing more.
-    function addStake() external payable override registered(msg.sender) whenNotPaused {
+    function addStake(uint256 amount)
+        external
+        override
+        nonReentrant
+        registered(msg.sender)
+        whenNotPaused
+    {
+        if (amount == 0) revert NothingToWithdraw();
+
         Agent storage a = _agents[msg.sender];
-        a.stake += msg.value;
-        totalStaked += msg.value;
+        a.stake += amount;
+        totalStaked += amount;
 
         if (!a.active && a.unbondingAt == 0 && a.stake >= minStake) {
             if (_activeAgents.length >= MAX_ACTIVE_AGENTS) revert ActiveSetFull();
@@ -189,7 +223,9 @@ contract AgentRegistry is IAgentRegistry, Ownable, ReentrancyGuard, Pausable {
             emit AgentReactivated(msg.sender, a.stake, a.reputation);
         }
 
-        emit StakeAdded(msg.sender, msg.value, a.stake);
+        stakeToken.safeTransferFrom(msg.sender, address(this), amount);
+
+        emit StakeAdded(msg.sender, amount, a.stake);
     }
 
     /// @inheritdoc IAgentRegistry
@@ -237,8 +273,7 @@ contract AgentRegistry is IAgentRegistry, Ownable, ReentrancyGuard, Pausable {
         a.active = false;
         totalStaked -= amount;
 
-        (bool ok,) = payable(msg.sender).call{value: amount}("");
-        if (!ok) revert TransferFailed();
+        stakeToken.safeTransfer(msg.sender, amount);
 
         emit Withdrawn(msg.sender, amount);
     }
@@ -397,8 +432,7 @@ contract AgentRegistry is IAgentRegistry, Ownable, ReentrancyGuard, Pausable {
         if (to == address(0)) revert ZeroAddress();
         if (amount > slashPool) revert InsufficientPool(amount, slashPool);
         slashPool -= amount;
-        (bool ok,) = payable(to).call{value: amount}("");
-        if (!ok) revert TransferFailed();
+        stakeToken.safeTransfer(to, amount);
     }
 
     function pause() external onlyOwner {
