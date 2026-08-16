@@ -197,3 +197,64 @@ reads, a poll went from ~25 HTTP requests to ~5.
   without its fix.
 - **Registry accounting invariant holds on chain**: balance 1128550000000000000 ≡
   totalStaked 1128549999999999997 + slashPool 3.
+
+---
+
+# Round 2 — premium UI rebuild and Chainlink adapter
+
+Executed after the design-system rewrite. Same rule as before: every item was run in the
+real browser against the real testnet deployment, or against the real contracts under
+`forge test`. Nothing is marked PASS from reading the code.
+
+## New capabilities
+
+| # | Item | Method | Result |
+|---|---|---|---|
+| 80 | Round starts from the browser | Pressed <kbd>R</kbd> on the page; `POST /api/round/run` returned 202 | **PASS** — round #4 opened on chain, `tx 0x59c4e8cb…2050` |
+| 81 | SSE stream delivers progress | Watched `/api/round/stream` drive the DOM through a full round | **PASS** — phase rail advanced Inference → Open → Commit → Reveal → Settle |
+| 82 | Live countdown is real, not a timer | Compared UI countdown to the server's chain-clock countdown | **PASS** — ticked 53s → 0 in step with the server |
+| 83 | Agent chips track real inference | Observed per-agent state transitions | **PASS** — `cost` reported "valued in 42.1s" then sealed, then revealed |
+| 84 | Terminal log shows real events | Read `.log` contents after the round | **PASS** — 4 valuations, 4 commits, 4 reveals, all timestamped |
+| 85 | Settle toast fires once per round | Reconnected the stream, forcing a transcript replay | **FAIL then PASS** — replay produced a duplicate toast; fixed by de-duplicating on round id |
+| 86 | Insufficient-funds pre-flight | Ran a round with `income` below `minStake` | **PASS** — `addStake` reactivated it ("income: topped-up") before the round opened |
+| 87 | Mean-vs-median counterfactual | Compared the panel to the round's own reveals | **PASS** — attacked round #3: $6,743 posted vs $11,205 mean (+66.17%); clean round #4: $6,377 vs $6,428 (+0.79%) |
+| 88 | Capped rounds marked from chain state | Read `getRound(roundId).capped` per history point | **PASS** — no longer inferred from price movement |
+| 89 | Provenance drawer opens and verifies | Clicked a revealed row | **PASS** — "Provenance verified", both hashes `0x46a36ca7f8…7d7263`, 3,698 chars of real reasoning, 10 assumptions |
+| 90 | Drawer focus trap and restore | Opened, tabbed, pressed <kbd>Esc</kbd> | **PASS** — focus entered the dialog, cycled inside, returned to the originating row; body scroll locked then restored |
+
+## Chainlink `AggregatorV3Interface` adapter
+
+| # | Item | Method | Result |
+|---|---|---|---|
+| 91 | Exposes the interface exactly | `forge test --match-path test/AggregatorAdapter.t.sol` | **PASS** — 12/12 |
+| 92 | An unmodified Chainlink consumer works | A consumer contract written against Chainlink, never edited, priced a position | **PASS** |
+| 93 | Never degrades a revert into a zero answer | Called the consumer with no price posted | **PASS** — reverts; does not return 0 |
+| 94 | Refuses provisional, disputed and voided rounds | Three separate cases | **PASS** |
+| 95 | An adapter cannot serve another asset's price | Two adapters, one asset priced | **PASS** |
+| 96 | Deployed and live on testnet | `cast call` against `0x4bf417658fE8E932DFc27F7c94C87A239C128F03` | **PASS** — `decimals()` 18, `latestRoundData()` returned round 4, `6377190000000000000000` |
+| 97 | Source verified on the explorer | `forge verify-contract --verifier blockscout` | **PASS** — submitted, response `OK` |
+
+## Design and responsive
+
+| # | Item | Method | Result |
+|---|---|---|---|
+| 98 | No horizontal overflow at 375px | Measured `scrollWidth` vs `clientWidth` | **PASS** — 375 = 375 |
+| 99 | Topbar reachable on mobile | Screenshot at 375×812 | **FAIL then PASS** — Connect was clipped off screen; fixed by dropping diagnostic chips below 720px |
+| 100 | Phase labels legible on mobile | Screenshot at 375×812 | **FAIL then PASS** — five labels collided; below 620px the rails stay and one line names the phase |
+| 101 | Touch targets meet guidance | Measured hit areas at mobile width | **FAIL then PASS** — copy buttons were 17×17 and tx links 10×14; overlay hit areas now 41×47 and 165×47 with no layout shift |
+| 102 | Meters render everywhere they appear | Measured all five track/fill pairs | **FAIL then PASS** — the vault LTV meter had zero width (inline span outside a flex row); `.meter` is now explicitly block |
+| 103 | Chart panel does not stretch | Measured panel heights in the main grid | **FAIL then PASS** — it stretched to 479px to match its neighbour, leaving a dead field; `align-items: start` |
+| 104 | Chart axis labels are not misleading | Read the labels against the series | **FAIL then PASS** — bare min/max at left/right read as first/last; now "low $X" / "high $Y" |
+| 105 | Agent chip units match the rest of the page | Compared chip figures to the submissions table | **FAIL then PASS** — chips showed whole-asset value beside per-share tables; now per-share, whole-asset on hover |
+| 106 | "Live" only ever means live | Observed the panel after a round settled | **FAIL then PASS** — a finished round was still headed "Live round" with a "live" badge; now "Last round" / "connected" |
+| 107 | No layout-thrashing animation | `detect.mjs` on every changed UI file | **FAIL then PASS** — two `transition: width` on meters and phase rails; converted to `transform: scaleX()`. Detector now returns `[]` |
+| 108 | Motion respects `prefers-reduced-motion` | Global block plus per-component checks in `AnimatedNumber` and `useFlash` | **PASS** |
+
+## Confirmations
+
+- **99 contract tests pass** (87 before, plus 12 for the adapter).
+- **Zero console errors** on a clean tab; the only entries are Vite dev-server notices.
+- **The design detector returns zero findings** across the stylesheet and all six components.
+- **`IDEAS.md` was corrected.** It had marked features BUILT that did not exist — it was
+  written as a plan and read as a record. Every one of the 100 entries has been re-checked
+  against the repository and is now marked BUILT, PARTIAL or NOT BUILT with the gap named.

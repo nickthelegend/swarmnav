@@ -43,7 +43,7 @@ Already cloned without `--recursive`? `git submodule update --init --recursive`.
 cd contracts && forge test
 ```
 
-85 tests, including one per failure mode in the security model below.
+87 tests, including one per failure mode in the security model below.
 
 **2. Configure**
 
@@ -63,20 +63,46 @@ cd contracts && forge script script/Deploy.s.sol --rpc-url bot_testnet --broadca
 Writes an address manifest to `contracts/deployments/<chainid>.json` that the agents and
 dashboard both read, so nothing is hardcoded.
 
-**4. Run a round**
+**4. Start the service and dashboard**
 
 ```bash
-cd agents && npm install
-node src/cli.ts fund        # deployer -> agent wallets
-node src/cli.ts round       # research -> commit -> reveal -> finalize
+cd agents && npm install && npm run serve   # API on :8787
+cd web && npm install && npm run dev        # dashboard on :5173
 ```
 
-**5. Dashboard**
+**5. Run a round**
+
+Press <kbd>R</kbd> in the dashboard, or click **Run valuation round**. Four models value the
+asset independently, commit sealed prices, reveal, and the chain settles who was right —
+streamed to the browser step by step over server-sent events as it happens. Takes about two
+minutes; <kbd>A</kbd> runs the same round with one agent fed a corrupted dossier so you can
+watch it get slashed.
+
+The CLI does the same thing, if you prefer it:
 
 ```bash
-cd agents && npm run serve   # provenance API on :8787
-cd web && npm install && npm run dev
+cd agents
+node src/cli.ts fund              # deployer -> agent wallets
+node src/cli.ts round             # research -> commit -> reveal -> finalize
+node src/cli.ts round --rogue comps   # same, with one corrupted agent
 ```
+
+### Service endpoints
+
+| Method | Route | Purpose |
+|---|---|---|
+| `GET` | `/api/health` | chain, deployment and inference-transport status |
+| `GET` | `/api/deployment` | address manifest + agent addresses |
+| `GET` | `/api/asset` | the asset under valuation and each agent's methodology |
+| `GET` | `/api/rounds` | recent rounds with their submissions |
+| `GET` | `/api/provenance?hash=` | the reasoning document behind a `sourceHash`, with the hash recomputed |
+| `POST` | `/api/round/run` | start a round; body `{"rogueAgents": ["comps"]}` optional |
+| `GET` | `/api/round/stream` | server-sent events for the running round (replays the transcript on connect) |
+| `GET` | `/api/round/status` | full transcript of the most recent run |
+
+The dashboard reads every *consensus* figure — prices, stakes, reputation, slashes —
+straight from the contracts. This service only supplies what cannot live on chain: the
+reasoning document behind each submission, and the ability to drive a round.
 
 ---
 
@@ -193,6 +219,43 @@ The outlier band was widened to 20%, **separately from** the 10% per-round move 
 are different parameters answering different questions: how far a *submission* may sit from
 consensus before it is punished, versus how far the *posted price* may move in one round.
 A broken input lands hundreds of percent out and is still caught.
+
+---
+
+## Integrating
+
+SwarmNAV ships a Chainlink-compatible view of each asset, so a protocol that already holds
+an `AggregatorV3Interface` points at it by changing one address.
+
+```solidity
+// Nothing here knows SwarmNAV exists.
+AggregatorV3Interface feed = AggregatorV3Interface(SWARMNAV_AGGREGATOR);
+
+(, int256 answer,,,) = feed.latestRoundData();
+uint256 value = (units * uint256(answer)) / (10 ** feed.decimals());
+```
+
+`contracts/test/AggregatorAdapter.t.sol` contains exactly that consumer, written against
+Chainlink and never modified, reading a SwarmNAV price correctly.
+
+Two behaviours differ from a typical Chainlink USD feed, and both are deliberate:
+
+**`decimals()` returns 18, not 8.** Read the function rather than hardcoding `1e8`. A
+consumer that assumes 8 is wrong by ten orders of magnitude.
+
+**`latestRoundData()` reverts when no price is safe to serve** — none posted yet, the
+newest is still inside its dispute window, it is under active dispute, or it is past its
+staleness bound. It never returns zero and never returns a stale answer. This is the single
+most important property of the feed: a lending market that reads a collateral value of zero
+liquidates every position it holds. Handle the revert the way you would handle any
+aggregator reverting on an unknown round.
+
+One adapter is deployed per asset — same as Chainlink deploys one contract per pair — which
+is what lets it expose the no-argument interface safely. `SwarmNAVAggregatorV3` cannot
+return another asset's price; the asset is immutable and set at construction.
+
+For multi-asset consumers, `PriceFeed` itself exposes `latestPrice(assetId)` and
+`latestRoundData(assetId)` directly, with the same refusal semantics.
 
 ---
 
