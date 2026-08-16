@@ -258,3 +258,23 @@ real browser against the real testnet deployment, or against the real contracts 
 - **`IDEAS.md` was corrected.** It had marked features BUILT that did not exist — it was
   written as a plan and read as a record. Every one of the 100 entries has been re-checked
   against the repository and is now marked BUILT, PARTIAL or NOT BUILT with the gap named.
+
+## Attack, driven from the browser (round #5)
+
+Pressed <kbd>A</kbd> on the page. No CLI involved.
+
+| # | Item | Result |
+|---|---|---|
+| 109 | Rogue agent is flagged while it runs | **PASS** — `comps` chip carried the corrupted styling and badge throughout |
+| 110 | Corruption produces a genuinely wrong valuation | **PASS** — `comps` reasoned to $28,148/share from a corrupted comparables dossier, against an honest median of $6,130 |
+| 111 | The median holds | **PASS** — posted $6,130, unmoved by a submission 4.6× larger |
+| 112 | The outlier is slashed on chain | **PASS** — `comps` lost 0.148182996853018873 tBOT, 50% of bond, `tx 0xb523a519…f5ea` |
+| 113 | Honest agents are paid from the slash pool | **PASS** — income +0.0363, cost +0.0540, macro +0.0579 tBOT |
+| 114 | The UI reflects the settlement | **PASS** — table shows `comps` at 359.1% deviation marked slashed, other three accurate; log carries the slash and all three rewards |
+| 115 | Counterfactual quantifies the attack | **PASS** — "$6,130 posted, a naive mean would post $11,569, +88.72% off" |
+| 116 | A provisional price is not served | **PASS** — the feed continued serving round #4's $6,377 while #5 sat inside its dispute window |
+| 117 | Round id is never stale | **FAIL then PASS** — the panel labelled a running round with the previous round's number until the chain assigned one; now blank until real |
+
+This is the product's entire thesis, executed on a live chain from a single keypress: an AI
+agent given bad evidence produced a confidently wrong number, the swarm ignored it, the
+chain took half its bond, and the agents who were right were paid out of it.
