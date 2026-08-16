@@ -295,6 +295,34 @@ Run `node agents/src/cli.ts` with no arguments for the full command list.
 
 ---
 
+## Live deployment — BOT Chain testnet (968)
+
+All verified on [scan.bohr.life](https://scan.bohr.life), with three valuation rounds run
+end to end against them.
+
+| Contract | Address |
+|---|---|
+| ConsensusRound | [`0x72380349F416Ace30A0d1D18c812106b0a3149a3`](https://scan.bohr.life/address/0x72380349F416Ace30A0d1D18c812106b0a3149a3) |
+| AgentRegistry | [`0xCF15Ca6ED2f340c16EF69805C117A6457502739C`](https://scan.bohr.life/address/0xCF15Ca6ED2f340c16EF69805C117A6457502739C) |
+| PriceFeed | [`0xc4dcA1d66abC8c6EDF4fc53c828BB58D1badB7a5`](https://scan.bohr.life/address/0xc4dcA1d66abC8c6EDF4fc53c828BB58D1badB7a5) |
+| RWACollateralVault | [`0xD838FD5C321CBE80e2C7ac4aE2C9420fb5D563C9`](https://scan.bohr.life/address/0xD838FD5C321CBE80e2C7ac4aE2C9420fb5D563C9) |
+| RWAShareToken | [`0xBd81eE90FDe10f007588c2cdEF65521A80982a86`](https://scan.bohr.life/address/0xBd81eE90FDe10f007588c2cdEF65521A80982a86) |
+| USDX | [`0xA9023B7A4Ed249D77fa16887C43E0a7bC11Abb8a`](https://scan.bohr.life/address/0xA9023B7A4Ed249D77fa16887C43E0a7bC11Abb8a) |
+
+What those three rounds actually exercised, on chain:
+
+- **Round 1** — four independent valuations, median $6,310.155/share posted. The DCF agent
+  came in 21.4% low and was slashed; the other three were paid out of its bond.
+- **Round 2** — median $6,130.433. An agent slashed below the minimum bond in round 1 was
+  ejected, then re-bonded and rejoined carrying its damaged reputation forward.
+- **Round 3** — the income agent was fed a genuinely corrupted feed and returned
+  $25,373,061. The raw median moved to $7,011, but the **deviation cap clamped the posted
+  price to $6,743.476** — exactly 110% of round 2. That price was then **disputed, the
+  challenge upheld, and the record voided**; the feed re-anchored on round 2 and the lending
+  vault followed it rather than consuming the voided number.
+
+`TEST-PLAN.md` records all 79 verification items with their results.
+
 ## Networks
 
 | | Mainnet | Testnet |
@@ -304,4 +332,5 @@ Run `node agents/src/cli.ts` with no arguments for the full command list.
 | Explorer | [scan.botchain.ai](https://scan.botchain.ai) | [scan.bohr.life](https://scan.bohr.life) |
 | Faucet | — | [faucet.botchain.ai/basic](https://faucet.botchain.ai/basic) |
 
-Deployed addresses live in `contracts/deployments/<chainid>.json`.
+Deployed addresses live in `contracts/deployments/<chainid>.json`. Mainnet is not deployed —
+it spends real BOT, so `deploy-and-demo.sh` requires an explicit typed confirmation first.

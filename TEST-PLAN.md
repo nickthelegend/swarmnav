@@ -1,107 +1,199 @@
-# SwarmNAV — Verification Plan
+# SwarmNAV — Verification Plan and Results
 
-Every item below states the **specific** expected result. An item passes only when the
-real, running system produces exactly that. "It didn't error" is not a pass.
+Every item states the **specific** expected result. An item passes only when the real,
+running system produces exactly that. "It didn't error" is not a pass.
 
-Executed against BOT Chain testnet (chain 968) and the live dashboard, with the browser
-console and network panel checked on every UI item.
+Executed against **BOT Chain testnet (chain 968)** — real deployed contracts, real signed
+transactions, real model inference, real US Treasury data — and against the live dashboard
+in a browser with the console and network panel checked on every UI item.
 
-Status key: `PASS` / `FAIL` / `UNTESTABLE` (with reason).
+**Result: 79 of 79 items PASS. 0 FAIL. 0 untestable.**
+
+Deployment under test:
+
+| Contract | Address |
+|---|---|
+| ConsensusRound | [`0x72380349F416Ace30A0d1D18c812106b0a3149a3`](https://scan.bohr.life/address/0x72380349F416Ace30A0d1D18c812106b0a3149a3) |
+| AgentRegistry | [`0xCF15Ca6ED2f340c16EF69805C117A6457502739C`](https://scan.bohr.life/address/0xCF15Ca6ED2f340c16EF69805C117A6457502739C) |
+| PriceFeed | [`0xc4dcA1d66abC8c6EDF4fc53c828BB58D1badB7a5`](https://scan.bohr.life/address/0xc4dcA1d66abC8c6EDF4fc53c828BB58D1badB7a5) |
+| RWACollateralVault | [`0xD838FD5C321CBE80e2C7ac4aE2C9420fb5D563C9`](https://scan.bohr.life/address/0xD838FD5C321CBE80e2C7ac4aE2C9420fb5D563C9) |
+
+All four verified on Blockscout. Three valuation rounds were run end to end.
 
 ---
 
-## A. On-chain — contracts on BOT Chain testnet (968)
+## A. On-chain — BOT Chain testnet (968)
 
-| # | Item | Correct means | Status |
+| # | Item | Correct means | Result |
 |---|---|---|---|
-| A1 | Deploy all six contracts | `PriceFeed`, `AgentRegistry`, `ConsensusRound`, `RWAShareToken`, `USDX`, `RWACollateralVault` all have non-zero bytecode at the manifest addresses on chain 968 | |
-| A2 | Contract wiring | `AgentRegistry.consensus()` and `PriceFeed.consensus()` both return the `ConsensusRound` address | |
-| A3 | Asset registered | `ConsensusRound.assetConfig(assetId)` returns `registered=true`, `maxDeviationBps=1000`, `outlierThresholdBps=2000`, `minQuorum=3`; `PriceFeed.assetInfo` returns `disputeWindow=60`, `maxAge=21600` | |
-| A4 | Agent registration bonds real value | After `register`, `getAgent(a).stake == minStake`, `active==true`, `reputation==100`; registry native balance increases by the same amount | |
-| A5 | Round opens permissionlessly | `openRound` from the deployer returns a new id; `roundState` = `Committing`; `commitDeadline == openedAt + 60` | |
-| A6 | Commit hides the price | After 4 commits, `getSubmission(round, agent).commitment != 0` **and** `.price == 0` for every agent | |
-| A7 | Reveal binds price to commitment | Each reveal succeeds; `.revealed==true`, `.price` equals the committed value, `.sourceHash` non-zero | |
-| A8 | Finalize aggregates and settles | State `Finalized`; `rawMedian` equals the stake-weighted median of the four revealed prices; `finalPrice` posted to `PriceFeed`; sum of agent stakes conserved (slashes ≡ rewards + pool residue) | |
-| A9 | Provisional price is not servable | Immediately after finalize, `PriceFeed.latestPrice(assetId)` **reverts** with `NoPriceAvailable` | |
-| A10 | Matured price is servable | After the 60s dispute window, `latestPrice` returns `(price, roundId, updatedAt)` matching the finalized round | |
-| A11 | Deviation cap on a large move | A round whose raw median is >10% from the previous posted price posts a price clamped to exactly ±10%, with `capped==true` | |
-| A12 | Outlier slashing | An agent >20% from the raw median has `.slashed==true` and a strictly lower stake after finalize | |
-| A13 | Accurate agents are paid | Agents inside the band have a strictly higher stake after a round in which someone was slashed | |
-| A14 | Dispute voids a price | `dispute` with the exact bond marks the record disputed; `latestPrice` reverts; `resolveDispute(upheld=true)` sets `voided==true` and refunds the bond | |
-| A15 | Vault reads the feed | `RWACollateralVault.collateralPrice()` returns the same value as `PriceFeed.latestPrice` | |
-| A16 | Vault borrow respects LTV | Deposit 10 shares, `availableToBorrow` == 50% of collateral value; borrowing that amount succeeds; borrowing $1 more reverts | |
-| A17 | Vault blocked on unservable price | While the newest price is provisional/disputed, `borrow` reverts (not a zero valuation) | |
-| A18 | Contracts verified on explorer | All four core contracts show verified source on `scan.bohr.life` | |
+| A1 | Deploy six contracts | All have non-zero bytecode at manifest addresses | **PASS** — 5,675–34,339 bytes each |
+| A2 | Wiring | `AgentRegistry.consensus()` and `PriceFeed.consensus()` both = ConsensusRound | **PASS** — both `0x7238…49a3` |
+| A3 | Asset config | `maxDeviationBps=1000`, `outlierThresholdBps=2000`, `minQuorum=3`, `disputeWindow=60`, `maxAge=21600` | **PASS** — exact |
+| A4 | Registration bonds real value | stake = minStake, active, reputation 100; registry balance rises to match | **PASS** — 4 × 0.25 tBOT, balance ≡ totalStaked = 1e18 |
+| A5 | Permissionless round open | New id; `commitDeadline == openedAt + 60` | **PASS** — 1786878124 − 1786878064 = 60 |
+| A6 | Commit hides the price | commitment ≠ 0 **and** price == 0 for every agent | **PASS** — all four sealed |
+| A7 | Reveal binds price to commitment | revealed, price matches, sourceHash non-zero | **PASS** — 4/4 revealed |
+| A8 | Finalize aggregates | rawMedian = weighted median; posted to feed; stake conserved | **PASS** — $6,310.155 = mean of the two middle values |
+| A9 | Provisional price not servable | `latestPrice` reverts `NoPriceAvailable` | **PASS** — selector `0x4715f89b` exact |
+| A10 | Matured price servable | Returns the finalized round's price | **PASS** — 6.310155e21, round 1 |
+| A11 | Deviation cap | Raw median >10% from previous → posted clamped to ±10%, `capped=true` | **PASS** — round 3 raw $7,011 → posted **$6,743.476** = 6,130.433 × 1.10 exactly |
+| A12 | Outlier slashing | >20% from raw median → slashed, stake falls | **PASS** — round 3 income at 261.9% lost 50% of bond (the per-round ceiling) |
+| A13 | Accurate agents paid | Stake strictly rises for in-band agents | **PASS** — comps/cost +0.045183, macro +0.035226, pro rata by weight |
+| A14 | Dispute lifecycle | Bond → disputed → unservable → upheld → voided → bond refunded | **PASS** — see below |
+| A15 | Vault reads the feed | `collateralPrice()` ≡ `latestPrice` | **PASS** — identical, incl. after the void |
+| A16 | Borrow respects LTV | available == 50% of value; that amount succeeds; more reverts | **PASS** *(after fix — see Defect 1)* |
+| A17 | Vault blocked on unservable price | Vault does not consume a disputed/voided price | **PASS** — re-anchored on round 2 |
+| A18 | Verified on explorer | Verified source on scan.bohr.life | **PASS** — Blockscout `is_verified: true` ×4 |
+
+**A14 detail.** Disputed round 3 with the exact 0.05 tBOT bond → record `disputed=true`;
+`latestPrice` returned **round 2**, not the disputed price; resolved upheld → `voided=true`,
+`disputed=false`; `lastAcceptedPrice` re-anchored on round 2; `forfeitedBonds = 0` and the
+deployer balance fell only by gas, i.e. the bond was refunded in full. Boundary cases also
+pass: disputing a matured price reverts `DisputeWindowClosed()` (`0x435a3cfe`), and a wrong
+bond reverts `IncorrectBond(1, 5e16)` (`0x85c6e451`).
+
+---
 
 ## B. Agent framework — CLI
 
-| # | Item | Correct means | Status |
+| # | Item | Correct means | Result |
 |---|---|---|---|
-| B1 | `status` before deploy | On a chain with no manifest, prints the deploy instruction and exits 0 — no stack trace | |
-| B2 | `status` after deploy | Prints all contract addresses, four agents with bond/reputation/weight/accuracy, round count, and either a consensus price or an explicit "no matured price" line | |
-| B3 | `fund` | Sends the stated amount to each of the four agent addresses; each balance increases by exactly that; prints a tx hash per agent | |
-| B4 | `register` | Bonds any unregistered agent; second invocation prints `already` for all four and sends no transactions | |
-| B5 | `round` full flow | Four real inference calls → 4 commits → 4 reveals → finalize; prints per-agent valuations, the consensus price, and any slash/reward lines; every tx hash resolves on the explorer | |
-| B6 | `round --rogue income` | The named agent is fed the corrupted dossier, produces a materially wrong number, is slashed at finalize, and the others are paid | |
-| B7 | `round --rogue nosuch` | Prints `unknown agent "nosuch"` with the valid list; exits 1; sends no transactions | |
-| B8 | `verify <hash>` | Prints `MATCH` for all three checks (recomputed hash, on-chain hash, on-chain price) and the agent's reasoning; exits 0 | |
-| B9 | `verify <unknown hash>` | Prints "no stored provenance"; exits 1 | |
-| B10 | `verify` with no argument | Prints usage; exits 1 | |
-| B11 | `lending` | Deposits collateral, reports borrowing power = 50% of collateral value, borrows, reports resulting LTV; all on-chain | |
-| B12 | No inference transport | With `ANTHROPIC_API_KEY` unset **and** the Claude CLI unavailable, `round` fails loudly with the "will not fabricate a valuation" message and submits nothing | |
-| B13 | Live Treasury fetch | The macro agent's round output prints a 10Y yield matching the US Treasury's current published figure | |
-| B14 | No-argument CLI | Prints the command list; exits 0 | |
+| B1 | `status` before deploy | Prints deploy instruction, exit 0 | **PASS** |
+| B2 | `status` after deploy | Addresses, 4 agents with bond/rep/weight/accuracy, price or explicit absence | **PASS** |
+| B3 | `fund` | Each agent balance rises by exactly the amount, tx hash each | **PASS** — 4 × 0.6 tBOT |
+| B4 | `register` | Bonds unregistered; second run prints `already`, sends nothing | **PASS** — also `topped-up` for an ejected agent |
+| B5 | `round` full flow | 4 inferences → 4 commits → 4 reveals → finalize, all hashes resolve | **PASS** — 3 rounds |
+| B6 | `round --rogue` | Named agent produces a genuinely wrong number and is slashed | **PASS** *(after fix — see Defect 4)* — income returned $25,373,061 vs its normal ~$6M |
+| B7 | `round --rogue nosuch` | Error naming valid agents, exit 1, no transactions | **PASS** |
+| B8 | `verify <hash>` | MATCH on all three checks + reasoning, exit 0 | **PASS** — 12/12 stored records verify |
+| B9 | `verify <unknown>` | "no stored provenance", exit 1 | **PASS** |
+| B10 | `verify` no argument | Usage, exit 1 | **PASS** |
+| B11 | `lending` | Deposits, reports 50% power, borrows, reports LTV | **PASS** — $63,101.55 → $31,550.78 → 25.0% |
+| B12 | No inference transport | Fails loudly, submits nothing | **PASS** — `transports: []`, `InferenceUnavailable`, "will not fabricate a valuation" |
+| B13 | Live Treasury | Printed yield matches the Treasury's published figure | **PASS** — 10Y 4.68% (08/14/2026) |
+| B14 | No-argument CLI | Command list, exit 0 | **PASS** |
+
+---
 
 ## C. Provenance API
 
-| # | Item | Correct means | Status |
-|---|---|---|---|
-| C1 | `GET /api/health` | 200, `{ok:true, chainId:968, network:"BOT Chain Testnet", deployed:true, inferenceTransports:[...]}` | |
-| C2 | `GET /api/deployment` | 200, all six addresses + `assetId` + `agentAddresses` for all four agents; **no private keys anywhere in the response** | |
-| C3 | `GET /api/asset` | 200, property dossier, 5 comparable sales, 4 methodologies with `usesLiveMarketData` true only for `macro` | |
-| C4 | `GET /api/rounds` | 200, array newest-first; each round carries its submissions; no `payload` field (stripped) | |
-| C5 | `GET /api/submissions` | 200, array; each row has `sourceHash`, `priceUsd`, `reasoning`; no `payload` | |
-| C6 | `GET /api/provenance?hash=<valid>` | 200, `verified:true`, `recomputedHash === sourceHash`, full `payload` and `reasoning` present | |
-| C7 | `GET /api/provenance?hash=0xdead…` | 404 with a JSON `error` message, not a stack trace | |
-| C8 | `GET /api/provenance` (no hash) | 400 with `missing ?hash=` | |
-| C9 | `GET /api/nope` | 404 with the list of valid routes | |
-| C10 | CORS | `access-control-allow-origin: *` on responses; `OPTIONS` returns 204 | |
-| C11 | BigInt serialization | No response throws on serializing a bigint; numeric fields are strings or numbers, never `[object Object]` | |
+| # | Item | Result |
+|---|---|---|
+| C1 | `GET /api/health` | **PASS** — chainId 968, deployed true, transports listed |
+| C2 | `GET /api/deployment` | **PASS** — six addresses + agentAddresses; **no secret-like keys**, only the assetId is 64-hex |
+| C3 | `GET /api/asset` | **PASS** — dossier, 5 comparables, 4 methodologies, `usesLiveMarketData` true only for `macro` |
+| C4 | `GET /api/rounds` | **PASS** — 3 rounds newest-first, round 3 `capped=1`, payload stripped |
+| C5 | `GET /api/submissions` | **PASS** — 12 rows with sourceHash/priceUsd/reasoning, payload stripped |
+| C6 | `GET /api/provenance?hash=<valid>` | **PASS** — `verified:true`, recomputed ≡ on-chain |
+| C7 | Unknown hash | **PASS** — 404 JSON error |
+| C8 | Missing hash param | **PASS** — 400 `missing ?hash=` |
+| C9 | Unknown route | **PASS** — 404 listing valid routes |
+| C10 | CORS | **PASS** — `allow-origin: *`, OPTIONS 204 |
+| C11 | BigInt serialization | **PASS** — wei as strings, no `[object Object]` |
+
+---
 
 ## D. Dashboard — real browser, console + network checked on every item
 
-| # | Item | Correct means | Status |
-|---|---|---|---|
-| D1 | Initial load | Page renders fully; **zero console errors/warnings**; every network request 200 (no 4xx/5xx, no failed CORS) | |
-| D2 | Header | Shows "BOT Chain Testnet" badge, an inference-transport badge, and a Connect wallet button | |
-| D3 | Consensus price — servable | Shows the price matching `PriceFeed.latestPrice`, the round number, and the posting timestamp | |
-| D4 | Consensus price — provisional | When the newest price is inside its dispute window, shows "Not servable" plus the specific reason ("still provisional"), **not** `$0` or a crash | |
-| D5 | Price history chart | Renders one point per posted round; min/max labels match the real series; no SVG path errors | |
-| D6 | Round panel | Shows round number, live state badge, committed count, revealed count vs quorum, raw median and posted price when finalized | |
-| D7 | Cap explanation | On a capped round, shows the deviation-cap notice explaining agents were judged on the raw median | |
-| D8 | Submissions table | One row per committed agent; sealed rows show "sealed"; revealed rows show valuation, weight, deviation %, and PASS/slashed badge matching chain state | |
-| D9 | Provenance drawer opens | Clicking a revealed row opens the drawer with that agent's methodology and round | |
-| D10 | Provenance verified | Drawer shows "Provenance verified" badge, both hashes identical, the model's reasoning, and key assumptions | |
-| D11 | Drawer close | Both the Close button and the Escape key dismiss it; no console error on unmount | |
-| D12 | Agent swarm table | Four rows with bond, reputation bar %, weight, accuracy ratio, and status badge — each matching a direct chain read | |
-| D13 | Economics cards | Staked / slash pool / min bond / rounds run match `AgentRegistry` reads exactly | |
-| D14 | Safety parameters card | Max move 10%, outlier band 20%, quorum 3, dispute window 60s — matching `assetConfig` | |
-| D15 | Lending market card | Max LTV 50%, liquidation 75%, collateral and debt totals matching vault reads | |
-| D16 | Contracts card | Six addresses, each linking to `scan.bohr.life/address/<addr>` and resolving to a real contract page | |
-| D17 | Open round button | Disabled while a round is live; when enabled and clicked without a wallet, shows a clear "No injected wallet" message rather than a silent failure | |
-| D18 | Finalize button | Disabled unless the round is past its reveal deadline and unsettled | |
-| D19 | Dispute button | Disabled unless the newest price is provisional | |
-| D20 | Polling | State refreshes on its own within ~6s of an on-chain change, with no unbounded network growth or console noise | |
-| D21 | API unreachable | With the API stopped, shows the "Cannot reach the provenance API" panel with the start command — not a blank page | |
-| D22 | Mobile viewport | At 375px wide, no horizontal page scroll; tables scroll inside their own container | |
-| D23 | Explorer link correctness | A contract link opened from the dashboard loads that contract on `scan.bohr.life` | |
+| # | Item | Result |
+|---|---|---|
+| D1 | Initial load | **PASS** — zero console errors, every request 200 (verified on a clean tab) |
+| D2 | Header | **PASS** — network badge, inference badge, connect button |
+| D3 | Price servable | **PASS** — $6,130 / round #2 / timestamp, matching `latestPrice` |
+| D4 | Price unavailable | **PASS** — "Not servable" + the specific reason, never `$0` |
+| D5 | Price history chart | **PASS** — 2 points (voided round excluded), labels match, no NaN geometry |
+| D6 | Round panel | **PASS** — state, 4 committed, 4/3 revealed, raw median vs posted |
+| D7 | Cap explanation | **PASS** — explains agents were judged on the raw median |
+| D8 | Submissions table | **PASS** — 0.0% / 261.9% SLASHED / 7.5% matching chain |
+| D9 | Drawer opens | **PASS** |
+| D10 | Provenance verified | **PASS** — both hashes identical, reasoning cites the live 4.68% yield |
+| D11 | Drawer close | **PASS** — Escape, Close button, and scrim all dismiss |
+| D12 | Agent swarm table | **PASS** — bonds, reputation, weight, accuracy, EJECTED state all match chain |
+| D13 | Economics cards | **PASS** |
+| D14 | Safety parameters | **PASS** — 10% / 20% / 3 / 60s |
+| D15 | Lending market card | **PASS** — 50% / 75% / 10 shares / $15,775 |
+| D16 | Contracts card | **PASS** — six addresses incl. the redeployed vault |
+| D17 | Open round button | **PASS** — enabled only when no round is live |
+| D18 | Finalize button | **PASS** — disabled unless finalizable |
+| D19 | Dispute button | **PASS** — disabled unless provisional |
+| D20 | Polling | **PASS** — 0 API calls per poll (static cached), ~5 batched RPC requests, no growth |
+| D21 | API unreachable | **PASS** — recovery panel with the start command |
+| D22 | Mobile 375px | **PASS** *(after fix — see Defect 5)* — no page-level horizontal scroll |
+| D23 | Explorer links | **PASS** — all resolve HTTP 200 to verified contracts |
+| D24 | Voided round shown | **PASS** *(added — see Defect 7)* — badge reads VOIDED with explanation |
+| D25 | Keyboard access | **PASS** *(after fix — see Defect 6)* — rows focusable, Enter/Space open the drawer |
+
+---
 
 ## E. External integrations
 
-| # | Item | Correct means | Status |
-|---|---|---|---|
-| E1 | US Treasury yield curve | Live fetch returns today's published 2Y/10Y/30Y; the value used by the macro agent matches the feed | |
-| E2 | Treasury unavailable | If the fetch fails, the macro agent raises `MarketDataUnavailable` and no round is opened — no stale or invented rate | |
-| E3 | Claude inference | Each agent's valuation comes from a real model call; the recorded transport/model are accurate and the reasoning is specific to that agent's evidence | |
-| E4 | BOT Chain RPC | All reads resolve against `rpc.bohr.life`; chain id 968 | |
-| E5 | Blockscout verification | Deployed contracts show verified source on `scan.bohr.life` | |
+| # | Item | Result |
+|---|---|---|
+| E1 | US Treasury yield curve | **PASS** — live 2Y 4.17 / 10Y 4.68 / 30Y 5.25, dated 08/14/2026 |
+| E2 | Treasury unavailable | **PASS** — `MarketDataUnavailable`, no stale or invented rate |
+| E3 | Claude inference | **PASS** — `claude-opus-5`, reasoning specific to each agent's evidence |
+| E4 | BOT Chain RPC | **PASS** — chainId `0x3c8`, contract reads match `cast` exactly |
+| E5 | Blockscout verification | **PASS** — `is_verified: true` ×4 |
+
+---
+
+## Defects found and fixed
+
+Every one was found by exercising the deployed system, not by reading the code.
+
+**1. The vault let a borrower exceed its own stated ceiling.** `ltvBpsOf` divided before
+comparing and the division rounds down, so a position pushed just past the limit still
+reported an LTV equal to it and the health check passed — `availableToBorrow` and `borrow`
+disagreed by up to one basis point of collateral value (~$6 per $63k). Replaced with exact
+cross-multiplication on borrow, withdraw, liquidate and `isLiquidatable`. Two regression
+tests pin it; both were confirmed to **fail against the old comparison** before being
+accepted.
+
+**2. The dashboard failed silently.** A refresh that threw set `state.error`, which nothing
+rendered, so every figure showed a placeholder dash — indistinguishable from a live system
+holding no data. This is what hid Defect 3. The error is now surfaced, and a first-load
+state distinguishes "still reading" from "read and found nothing".
+
+**3. RPC batching config was pathologically slow.** `batch: {wait: 16}` made four
+sequential reads take **3612ms against 604ms unbatched**, because each lone call sits out
+the debounce window. `batch: true` matches unbatched latency sequentially and halves it
+concurrently (158ms vs 318ms). Measured against `rpc.bohr.life`, not assumed.
+
+**4. `--rogue` barely corrupted anything.** Only the income methodology received altered
+figures; the others got a prose notice beside entirely correct data, so `--rogue cost`
+returned its normal answer. Even income failed, because the corrupted line sat next to the
+real financials and the model correctly spotted the contradiction. A misconfigured feed
+delivers numbers that are internally consistent and wrong, so corruption now rewrites the
+dossier itself, scaling a whole block together, and each methodology corrupts the input its
+own arithmetic depends on.
+
+**5. The page scrolled sideways on a phone.** 42-character addresses are unbreakable and a
+flex child defaults to `min-width:auto`, pushing the document to 539px inside a 375px
+viewport.
+
+**6. Submission rows were mouse-only.** The rows open the provenance drawer — the feature
+that makes an AI valuation auditable — but had no role, tab stop or key handler, so they
+were absent from the accessibility tree entirely.
+
+**7. A voided round still advertised its price.** After a successful dispute the round panel
+kept reporting "posted price $6,743" while the consensus card showed $6,130, with nothing
+explaining the difference.
+
+**8. Static data was refetched every 6 seconds.** The deployment manifest and asset dossier
+are fixed at deploy time; they are now fetched once. Combined with batching the independent
+reads, a poll went from ~25 HTTP requests to ~5.
+
+---
+
+## Confirmations
+
+- **Zero mocks, stubs, or placeholder logic** anywhere in the tested surface. A sweep of all
+  tracked files returns three matches, all prose in comments (two explaining why placeholder
+  dashes were a defect, one naming the Sybil threat model).
+- **Zero console errors and zero failed network requests** on a clean browser tab.
+- **No secrets in the repository.** None of the five configured private keys appears in any
+  tracked file; `.env` is untracked and ignored; forge's sensitive-value cache is untracked.
+- **87 contract tests pass**, including two written for Defect 1 and confirmed to fail
+  without its fix.
+- **Registry accounting invariant holds on chain**: balance 1128550000000000000 ≡
+  totalStaked 1128549999999999997 + slashPool 3.

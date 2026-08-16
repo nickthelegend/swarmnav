@@ -173,8 +173,19 @@ function Dashboard({health}: {health: Health}) {
   const canFinalize =
     round != null && (round.state === "Committing" || round.state === "Revealing") && now > round.revealDeadline;
   const roundLive = round != null && (round.state === "Committing" || round.state === "Revealing");
+
+  // The price record this round produced, so the panel can say what became of it.
+  // Without this the panel reports "posted price $X" for a round whose price a dispute
+  // later threw out, silently contradicting the consensus card above it.
+  const roundRecord = round ? history.find((h) => h.roundId === round.roundId) : undefined;
+  const roundVoided = roundRecord?.voided === true;
+  const roundDisputed = roundRecord?.disputed === true;
   const provisional =
-    round?.state === "Finalized" && history.at(-1) != null && now < history.at(-1)!.maturesAt;
+    round?.state === "Finalized" &&
+    roundRecord != null &&
+    !roundVoided &&
+    !roundDisputed &&
+    now < roundRecord.maturesAt;
 
   return (
     <>
@@ -286,9 +297,19 @@ function Dashboard({health}: {health: Health}) {
           <section className="card">
             <div className="row" style={{justifyContent: "space-between"}}>
               <h2 style={{margin: 0}}>Round {round ? `#${round.roundId}` : ""}</h2>
-              <span className={`badge ${roundLive ? "info" : round?.state === "Failed" ? "bad" : "good"}`}>
+              <span
+                className={`badge ${
+                  roundLive
+                    ? "info"
+                    : round?.state === "Failed" || roundVoided
+                      ? "bad"
+                      : roundDisputed
+                        ? "warn"
+                        : "good"
+                }`}
+              >
                 {roundLive && <span className="dot pulse" />}
-                {round?.state ?? "none"}
+                {roundVoided ? "voided" : roundDisputed ? "disputed" : (round?.state ?? "none")}
               </span>
             </div>
             <p className="sub" style={{marginTop: 6}}>
@@ -327,6 +348,21 @@ function Dashboard({health}: {health: Health}) {
                     round, so the posted price was clamped. Agents were judged against the raw
                     median, not the clamped figure — otherwise the circuit breaker would slash
                     honest agents for reporting a real move.
+                  </div>
+                )}
+                {roundDisputed && (
+                  <div className="notice warn" style={{marginTop: 12}}>
+                    <strong>Under dispute.</strong> A challenger has bonded against this price, so it
+                    is not servable while the challenge is open. Consumers continue on the last
+                    undisputed price.
+                  </div>
+                )}
+                {roundVoided && (
+                  <div className="notice bad" style={{marginTop: 12}}>
+                    <strong>Voided by dispute.</strong> This price was challenged and the challenge
+                    upheld, so it was struck from the feed. It is never served to a consumer and is
+                    skipped when anchoring the deviation cap — the feed re-anchored on the previous
+                    good price.
                   </div>
                 )}
                 {provisional && (

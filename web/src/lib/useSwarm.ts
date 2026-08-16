@@ -251,12 +251,41 @@ export function useSwarm(chainId: number, pollMs = 6000) {
         };
       }
 
-      const history = (await pub.readContract({
-        address: deployment.priceFeed,
-        abi: priceFeedAbi,
-        functionName: "recentHistory",
-        args: [assetId, 24n],
-      })) as readonly {
+      // History, the safe price, and the vault's parameters are independent of each
+      // other, so they are issued together and the transport batches them into a single
+      // HTTP request. Awaiting them in sequence — as this used to — turned one round
+      // trip into six on every poll.
+      const [historyResult, latestResult, ...vaultResults] = await Promise.allSettled([
+        pub.readContract({
+          address: deployment.priceFeed,
+          abi: priceFeedAbi,
+          functionName: "recentHistory",
+          args: [assetId, 24n],
+        }),
+        // Reverts by design when nothing safe is servable; allSettled keeps that from
+        // taking the whole refresh down with it.
+        pub.readContract({
+          address: deployment.priceFeed,
+          abi: priceFeedAbi,
+          functionName: "latestPrice",
+          args: [assetId],
+        }),
+        pub.readContract({address: deployment.collateralVault, abi: vaultAbi, functionName: "maxLtvBps"}),
+        pub.readContract({
+          address: deployment.collateralVault,
+          abi: vaultAbi,
+          functionName: "liquidationThresholdBps",
+        }),
+        pub.readContract({
+          address: deployment.collateralVault,
+          abi: vaultAbi,
+          functionName: "totalCollateral",
+        }),
+        pub.readContract({address: deployment.collateralVault, abi: vaultAbi, functionName: "totalDebt"}),
+      ]);
+
+      if (historyResult.status === "rejected") throw historyResult.reason;
+      const history = historyResult.value as readonly {
         price: bigint;
         roundId: bigint;
         // uint64 crosses the ABI boundary as bigint; narrowed to number below.
@@ -266,19 +295,13 @@ export function useSwarm(chainId: number, pollMs = 6000) {
         voided: boolean;
       }[];
 
-      // latestPrice reverts by design when nothing safe is servable. That is a state
-      // worth surfacing, not an error to swallow.
+      // A reverting latestPrice is a state worth surfacing, not an error to swallow.
       let latestPrice: SwarmState["latestPrice"] = null;
       let priceUnavailableReason: string | null = null;
-      try {
-        const [price, roundId, updatedAt] = await pub.readContract({
-          address: deployment.priceFeed,
-          abi: priceFeedAbi,
-          functionName: "latestPrice",
-          args: [assetId],
-        });
+      if (latestResult.status === "fulfilled") {
+        const [price, roundId, updatedAt] = latestResult.value as readonly [bigint, bigint, bigint];
         latestPrice = {price, roundId, updatedAt: Number(updatedAt)};
-      } catch {
+      } else {
         const newest = history.at(-1);
         priceUnavailableReason = !newest
           ? "No round has produced a price yet."
@@ -289,28 +312,14 @@ export function useSwarm(chainId: number, pollMs = 6000) {
               : "No price is currently within its staleness bound.";
       }
 
-      const vault = deployment.collateralVault
+      // The vault card is informational; if those reads fail the rest of the dashboard
+      // is still worth rendering, so a rejection just hides that one card.
+      const vault = vaultResults.every((r) => r.status === "fulfilled")
         ? {
-            maxLtvBps: await pub.readContract({
-              address: deployment.collateralVault,
-              abi: vaultAbi,
-              functionName: "maxLtvBps",
-            }),
-            liquidationThresholdBps: await pub.readContract({
-              address: deployment.collateralVault,
-              abi: vaultAbi,
-              functionName: "liquidationThresholdBps",
-            }),
-            totalCollateral: await pub.readContract({
-              address: deployment.collateralVault,
-              abi: vaultAbi,
-              functionName: "totalCollateral",
-            }),
-            totalDebt: await pub.readContract({
-              address: deployment.collateralVault,
-              abi: vaultAbi,
-              functionName: "totalDebt",
-            }),
+            maxLtvBps: (vaultResults[0] as PromiseFulfilledResult<bigint>).value,
+            liquidationThresholdBps: (vaultResults[1] as PromiseFulfilledResult<bigint>).value,
+            totalCollateral: (vaultResults[2] as PromiseFulfilledResult<bigint>).value,
+            totalDebt: (vaultResults[3] as PromiseFulfilledResult<bigint>).value,
           }
         : null;
 

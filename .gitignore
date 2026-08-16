@@ -10,6 +10,9 @@ deployments/*.local.json
 contracts/out/
 contracts/cache/
 contracts/broadcast/*/dry-run/
+# Local dev-chain deploy artifacts are throwaway; testnet/mainnet records are kept.
+contracts/broadcast/*/31337/
+contracts/deployments/31337.json
 contracts/.gas-snapshot.tmp
 
 # Node
