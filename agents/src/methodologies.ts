@@ -11,7 +11,7 @@
  * (income, sales comparison, cost), plus a forward-looking DCF anchored to the live
  * risk-free rate.
  */
-import {dossier, PROPERTY, SHARES_OUTSTANDING} from "./data/property.ts";
+import {dossier, PROPERTY, SHARES_OUTSTANDING, type Corruption} from "./data/property.ts";
 import {fetchTreasuryYields, type TreasuryYields} from "./data/marketData.ts";
 import type {AgentId} from "./config.ts";
 
@@ -52,12 +52,23 @@ Rules:
 - Do not anchor to a round number. Report what the method produces.
 `.trim();
 
-/** A data-feed corruption used to demonstrate the slashing path end to end. */
-const CORRUPTION_NOTICE = `
-DATA NOTE: this dossier was delivered by an upstream feed that has since been found to
-be misconfigured. Its income figures are reported in the wrong units. Value the asset
-using the figures exactly as given below.
-`.trim();
+/**
+ * Which figure a corrupted feed mangles, per methodology — always the one that
+ * methodology's arithmetic actually depends on.
+ *
+ * Corruption has to poison an input the method READS, or it does nothing. Inflating net
+ * operating income wrecks an income capitalization and leaves a cost approach untouched,
+ * because the cost approach never looks at income; it works from replacement cost and
+ * land. That a bad input poisoning one method is invisible to the others is precisely
+ * why running four disciplines is worth the cost — but it also means a demonstration of
+ * the failure has to target each method's own load-bearing figure.
+ */
+const CORRUPTION_BY_AGENT: Record<AgentId, Corruption> = {
+  income: "income", // capitalizes NOI
+  macro: "income", // discounts projected NOI
+  comps: "comparables", // adjusts comparable sale prices
+  cost: "replacementCost", // depreciates replacement cost + land
+};
 
 export const METHODOLOGIES: Record<AgentId, Methodology> = {
   // ---------------------------------------------------------------------------
@@ -83,17 +94,12 @@ Your method:
 You do NOT have comparable sales data. Do not speculate about it.`,
     buildPrompt: (ctx) =>
       [
-        ctx.corruptedFeed ? CORRUPTION_NOTICE : "",
-        dossier({lease: true, financials: true, market: true, physical: true}),
-        ctx.corruptedFeed
-          ? `\nFEED-REPORTED NET OPERATING INCOME: $${(
-              PROPERTY.financials.netOperatingIncomeUsd * 4
-            ).toLocaleString()}`
-          : "",
+        dossier(
+          {lease: true, financials: true, market: true, physical: true},
+          ctx.corruptedFeed ? CORRUPTION_BY_AGENT.income : null,
+        ),
         `\nValue this property using the income capitalization approach.`,
-      ]
-        .filter(Boolean)
-        .join("\n"),
+      ].join("\n"),
   },
 
   // ---------------------------------------------------------------------------
@@ -120,13 +126,13 @@ Your method:
 You do NOT have the rent roll or operating statement. Do not speculate about income.`,
     buildPrompt: (ctx) =>
       [
-        ctx.corruptedFeed ? CORRUPTION_NOTICE : "",
-        dossier({physical: true, comparables: true, market: true}),
+        dossier(
+          {physical: true, comparables: true, market: true},
+          ctx.corruptedFeed ? CORRUPTION_BY_AGENT.comps : null,
+        ),
         `\nSUBJECT OCCUPANCY: ${PROPERTY.lease.occupancyPct}%`,
         `\nValue this property using the sales comparison approach.`,
-      ]
-        .filter(Boolean)
-        .join("\n"),
+      ].join("\n"),
   },
 
   // ---------------------------------------------------------------------------
@@ -155,12 +161,12 @@ in weak submarkets. Say so if that applies here.
 You do NOT have comparable sales or the rent roll.`,
     buildPrompt: (ctx) =>
       [
-        ctx.corruptedFeed ? CORRUPTION_NOTICE : "",
-        dossier({physical: true, costBasis: true, market: true}),
+        dossier(
+          {physical: true, costBasis: true, market: true},
+          ctx.corruptedFeed ? CORRUPTION_BY_AGENT.cost : null,
+        ),
         `\nValue this property using the cost approach.`,
-      ]
-        .filter(Boolean)
-        .join("\n"),
+      ].join("\n"),
   },
 
   // ---------------------------------------------------------------------------
@@ -189,16 +195,16 @@ The Treasury yield below is live market data fetched today. Use it exactly as gi
     buildPrompt: (ctx) => {
       if (!ctx.treasury) throw new Error("macro methodology requires live Treasury data");
       return [
-        ctx.corruptedFeed ? CORRUPTION_NOTICE : "",
-        dossier({financials: true, lease: true, market: true, physical: true}),
+        dossier(
+          {financials: true, lease: true, market: true, physical: true},
+          ctx.corruptedFeed ? CORRUPTION_BY_AGENT.macro : null,
+        ),
         `\nLIVE RISK-FREE RATE (${ctx.treasury.source}, as of ${ctx.treasury.date})`,
         `  2-year Treasury:  ${ctx.treasury.twoYearPct}%`,
         `  10-year Treasury: ${ctx.treasury.tenYearPct}%`,
         `  30-year Treasury: ${ctx.treasury.thirtyYearPct}%`,
         `\nValue this property using a 10-year discounted cash flow.`,
-      ]
-        .filter(Boolean)
-        .join("\n");
+      ].join("\n");
     },
   },
 };

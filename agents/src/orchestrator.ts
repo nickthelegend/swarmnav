@@ -54,13 +54,21 @@ const log = (msg: string) => console.log(msg);
 const usd = (n: number) => `$${n.toLocaleString(undefined, {maximumFractionDigits: 0})}`;
 
 /**
- * @param rogueAgent If set, that agent is run against a deliberately corrupted data
- *        feed. It reasons honestly over bad inputs and produces a genuinely wrong
- *        valuation — the same failure a compromised data source causes in production —
- *        which the swarm then absorbs and slashes.
+ * @param rogueAgents Agents run against a deliberately corrupted data feed. Each one
+ *        reasons honestly over bad inputs and produces a genuinely wrong valuation — the
+ *        same failure a compromised data source causes in production — which the swarm
+ *        absorbs and slashes.
+ *
+ *        Corrupting a single agent demonstrates the median shrugging off one bad actor.
+ *        Corrupting several demonstrates the other half of the design: once enough weight
+ *        is compromised the raw median really does move, and it is the deviation cap
+ *        rather than the median that bounds the damage.
  */
-export async function runRound(opts: {agents?: AgentId[]; rogueAgent?: AgentId} = {}): Promise<RoundOutcome> {
+export async function runRound(
+  opts: {agents?: AgentId[]; rogueAgents?: AgentId[]} = {},
+): Promise<RoundOutcome> {
   const ids = opts.agents ?? [...AGENT_IDS];
+  const rogue = new Set(opts.rogueAgents ?? []);
   const d = loadDeployment();
   const pub = publicClient();
 
@@ -78,14 +86,14 @@ export async function runRound(opts: {agents?: AgentId[]; rogueAgent?: AgentId} 
   //    and the commit window must not be burning while the agents are still thinking.
   log(`\nresearching (${ids.length} agents, live inference)…`);
   const ctx = await buildContext(ids, false);
-  const rogueCtx = opts.rogueAgent ? await buildContext([opts.rogueAgent], true) : undefined;
+  const rogueCtx = rogue.size > 0 ? await buildContext([...rogue], true) : undefined;
   if (ctx.treasury) {
     log(`  live 10Y Treasury: ${ctx.treasury.tenYearPct}% (${ctx.treasury.date})`);
   }
 
   const researched = await Promise.all(
     ids.map(async (id) => {
-      const isRogue = id === opts.rogueAgent;
+      const isRogue = rogue.has(id);
       const run = await research(id, isRogue ? rogueCtx! : ctx);
       const perShare = Number(run.pricePerShareWei) / 1e18;
       log(

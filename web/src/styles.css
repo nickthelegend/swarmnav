@@ -184,6 +184,10 @@ header.top .inner {
   gap: 16px;
   padding: 6px 0;
   border-bottom: 1px solid var(--line);
+  /* A 42-character contract address cannot shrink, and a flex item defaults to
+     min-width:auto — so without wrapping it pushes the whole page into a horizontal
+     scroll on a phone. Let the pair stack instead. */
+  flex-wrap: wrap;
 }
 .kv:last-child {
   border-bottom: none;
@@ -195,6 +199,9 @@ header.top .inner {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
   text-align: right;
+  min-width: 0;
+  /* Hex has no natural break opportunities; allow one anywhere rather than overflow. */
+  overflow-wrap: anywhere;
 }
 
 /* ---------------------------------------------------------------- badges */
@@ -475,4 +482,21 @@ ul.assumptions li {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+/* Keyboard focus must be visible on the clickable submission rows — they are the
+   entry point to the provenance drawer. */
+tbody tr.clickable:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  background: var(--surface-2);
+}
+
+/* Belt-and-braces: nothing in the document may create a horizontal scrollbar.
+   A dashboard that scrolls sideways on a phone reads as broken, and the offending
+   element is usually an unbreakable hash or address rather than a layout mistake. */
+html,
+body {
+  max-width: 100%;
+  overflow-x: hidden;
 }

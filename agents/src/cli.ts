@@ -6,7 +6,8 @@
  *   node src/cli.ts fund [amount]          send native BOT from the deployer to each agent
  *   node src/cli.ts register               bond every agent into the registry
  *   node src/cli.ts round                  run one full valuation round
- *   node src/cli.ts round --rogue income   run a round with one agent on a corrupted feed
+ *   node src/cli.ts round --rogue income      one agent on a corrupted data feed
+ *   node src/cli.ts round --rogue income,cost  several — demonstrates the deviation cap
  *   node src/cli.ts verify <sourceHash>    recompute an agent's provenance hash
  *   node src/cli.ts lending                exercise the lending market against the feed
  */
@@ -56,7 +57,7 @@ async function main() {
           "  status                 inspect the live deployment",
           "  fund [amount]          send native gas + bond funding to each agent",
           "  register               bond every agent into the registry",
-          "  round [--rogue <id>]   run one full valuation round",
+          "  round [--rogue a,b]    run one full valuation round",
           "  verify <sourceHash>    recompute an agent's provenance hash",
           "  lending                exercise the lending market against the feed",
           "",
@@ -189,12 +190,23 @@ async function register() {
 
 async function round() {
   const rogueIdx = args.indexOf("--rogue");
-  const rogueAgent = rogueIdx !== -1 ? (args[rogueIdx + 1] as AgentId) : undefined;
-  if (rogueAgent && !AGENT_IDS.includes(rogueAgent)) {
-    console.error(`unknown agent "${rogueAgent}". known: ${AGENT_IDS.join(", ")}`);
+  const rogueAgents =
+    rogueIdx !== -1
+      ? ((args[rogueIdx + 1] ?? "").split(",").map((s) => s.trim()).filter(Boolean) as AgentId[])
+      : [];
+
+  for (const id of rogueAgents) {
+    if (!AGENT_IDS.includes(id)) {
+      console.error(`unknown agent "${id}". known: ${AGENT_IDS.join(", ")}`);
+      process.exit(1);
+    }
+  }
+  if (rogueIdx !== -1 && rogueAgents.length === 0) {
+    console.error(`--rogue needs at least one agent. known: ${AGENT_IDS.join(", ")}`);
     process.exit(1);
   }
-  await runRound({rogueAgent});
+
+  await runRound({rogueAgents});
 }
 
 // -----------------------------------------------------------------------------

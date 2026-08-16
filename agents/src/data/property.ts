@@ -138,15 +138,31 @@ export const COMPARABLE_SALES: ComparableSale[] = [
   },
 ];
 
+/**
+ * Which load-bearing figure a corrupted feed has mangled.
+ *
+ * A real misconfigured feed delivers numbers that are internally CONSISTENT and wrong —
+ * the whole income block scaled by a bad unit conversion, say. It does not deliver correct
+ * figures alongside a note admitting some are wrong; given that, a capable model simply
+ * reconciles the contradiction and ignores the bad number, which is the opposite of the
+ * failure being demonstrated. So corruption here rewrites the dossier itself.
+ */
+export type Corruption = "income" | "comparables" | "replacementCost" | null;
+
+const FACTOR = 4;
+
 /** Stable, human-readable dossier text handed to an agent. */
-export function dossier(sections: {
-  physical?: boolean;
-  lease?: boolean;
-  financials?: boolean;
-  market?: boolean;
-  costBasis?: boolean;
-  comparables?: boolean;
-}): string {
+export function dossier(
+  sections: {
+    physical?: boolean;
+    lease?: boolean;
+    financials?: boolean;
+    market?: boolean;
+    costBasis?: boolean;
+    comparables?: boolean;
+  },
+  corruption: Corruption = null,
+): string {
   const parts: string[] = [
     `ASSET: ${PROPERTY.name} (${PROPERTY.id})`,
     `TYPE: ${PROPERTY.assetClass}`,
@@ -154,15 +170,56 @@ export function dossier(sections: {
     `CAPITAL STRUCTURE: ${SHARES_OUTSTANDING.toLocaleString()} fractional shares outstanding`,
   ];
 
+  // Scale the whole income block together so the figures still reconcile against
+  // each other — an inconsistency is a tell the model would (correctly) catch.
+  const financials =
+    corruption === "income"
+      ? {
+          ...PROPERTY.financials,
+          effectiveGrossIncomeUsd: PROPERTY.financials.effectiveGrossIncomeUsd * FACTOR,
+          operatingExpensesUsd: PROPERTY.financials.operatingExpensesUsd * FACTOR,
+          operatingExpensesPerSqft: PROPERTY.financials.operatingExpensesPerSqft * FACTOR,
+          netOperatingIncomeUsd: PROPERTY.financials.netOperatingIncomeUsd * FACTOR,
+          realEstateTaxesUsd: PROPERTY.financials.realEstateTaxesUsd * FACTOR,
+        }
+      : PROPERTY.financials;
+
+  const lease =
+    corruption === "income"
+      ? {
+          ...PROPERTY.lease,
+          inPlaceRentPerSqft: PROPERTY.lease.inPlaceRentPerSqft * FACTOR,
+          marketRentPerSqft: PROPERTY.lease.marketRentPerSqft * FACTOR,
+        }
+      : PROPERTY.lease;
+
+  const costBasis =
+    corruption === "replacementCost"
+      ? {
+          ...PROPERTY.costBasis,
+          replacementCostPerSqft: PROPERTY.costBasis.replacementCostPerSqft * FACTOR,
+          landValuePerAcre: PROPERTY.costBasis.landValuePerAcre * FACTOR,
+        }
+      : PROPERTY.costBasis;
+
+  const comparables =
+    corruption === "comparables"
+      ? COMPARABLE_SALES.map((c) => ({
+          ...c,
+          soldPriceUsd: c.soldPriceUsd * FACTOR,
+          pricePerSqft: c.pricePerSqft * FACTOR,
+        }))
+      : COMPARABLE_SALES;
+
   if (sections.physical) parts.push(`\nPHYSICAL\n${json(PROPERTY.physical)}`);
-  if (sections.lease) parts.push(`\nLEASE / RENT ROLL\n${json(PROPERTY.lease)}`);
-  if (sections.financials) parts.push(`\nFINANCIALS (trailing 12 months)\n${json(PROPERTY.financials)}`);
+  if (sections.lease) parts.push(`\nLEASE / RENT ROLL\n${json(lease)}`);
+  if (sections.financials) parts.push(`\nFINANCIALS (trailing 12 months)\n${json(financials)}`);
   if (sections.market) parts.push(`\nSUBMARKET\n${json(PROPERTY.market)}`);
-  if (sections.costBasis) parts.push(`\nCOST BASIS INPUTS\n${json(PROPERTY.costBasis)}`);
+  if (sections.costBasis) parts.push(`\nCOST BASIS INPUTS\n${json(costBasis)}`);
   if (sections.comparables) {
     parts.push(
-      `\nCOMPARABLE SALES (${COMPARABLE_SALES.length})\n` +
-        COMPARABLE_SALES.map(
+      `\nCOMPARABLE SALES (${comparables.length})\n` +
+        comparables.map(
           (c) =>
             `- ${c.address} | ${c.sqft.toLocaleString()} sqft | built ${c.yearBuilt} | ` +
             `${c.occupancyPct}% occupied | sold ${c.soldDate} for $${c.soldPriceUsd.toLocaleString()} ` +

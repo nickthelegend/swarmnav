@@ -575,8 +575,34 @@ function SubmissionRow({
   outlierThresholdBps: number;
   onAudit: () => void;
 }) {
+  // A revealed row opens the provenance drawer, so it has to behave like a control:
+  // reachable by keyboard, announced as a button, and activated by Enter or Space.
+  // Mouse-only would put the one feature that makes an AI valuation auditable out of
+  // reach for anyone not using a mouse.
+  const interactive = s.revealed;
+
   return (
-    <tr className={s.revealed ? "clickable" : undefined} onClick={onAudit}>
+    <tr
+      className={interactive ? "clickable" : undefined}
+      onClick={interactive ? onAudit : undefined}
+      role={interactive ? "button" : undefined}
+      tabIndex={interactive ? 0 : undefined}
+      aria-label={
+        interactive
+          ? `Audit the reasoning behind ${s.agentId ?? "this agent"}'s valuation`
+          : undefined
+      }
+      onKeyDown={
+        interactive
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onAudit();
+              }
+            }
+          : undefined
+      }
+    >
       <td>
         <div className="agent-name">
           <span className="who">{s.agentId ?? s.agent.slice(0, 10) + "…"}</span>
