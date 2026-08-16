@@ -58,6 +58,15 @@ export interface PricePoint {
   maturesAt: number;
   disputed: boolean;
   voided: boolean;
+  /**
+   * Whether the deviation cap clamped this round's posted price.
+   *
+   * The PriceFeed record does not carry this — it belongs to the round that produced the
+   * price — so it is read back from ConsensusRound per point. Worth the extra reads: a
+   * capped point is the most informative mark the series can carry, and inferring it from
+   * the price movement alone would be a guess.
+   */
+  capped: boolean;
 }
 
 export interface SwarmState {
@@ -312,6 +321,23 @@ export function useSwarm(chainId: number, pollMs = 6000) {
               : "No price is currently within its staleness bound.";
       }
 
+      // Which of those rounds had their price clamped. Issued as one batch so the whole
+      // series costs a single extra round trip, and a failure just leaves the marks off
+      // rather than taking the chart down.
+      const cappedResults = await Promise.allSettled(
+        history.map((h) =>
+          pub.readContract({
+            address: deployment.consensusRound,
+            abi: consensusRoundAbi,
+            functionName: "getRound",
+            args: [h.roundId],
+          }),
+        ),
+      );
+      const cappedFlags = cappedResults.map((r) =>
+        r.status === "fulfilled" ? ((r.value as {capped: boolean}).capped ?? false) : false,
+      );
+
       // The vault card is informational; if those reads fail the rest of the dashboard
       // is still worth rendering, so a rejection just hides that one card.
       const vault = vaultResults.every((r) => r.status === "fulfilled")
@@ -328,13 +354,14 @@ export function useSwarm(chainId: number, pollMs = 6000) {
         methodologies: asset.methodologies,
         agents,
         round,
-        history: history.map((h) => ({
+        history: history.map((h, i) => ({
           price: h.price,
           roundId: h.roundId,
           finalizedAt: Number(h.finalizedAt),
           maturesAt: Number(h.maturesAt),
           disputed: h.disputed,
           voided: h.voided,
+          capped: cappedFlags[i] ?? false,
         })),
         latestPrice,
         priceUnavailableReason,

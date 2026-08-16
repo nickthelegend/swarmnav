@@ -19,6 +19,7 @@ export interface Deployment {
   rwaShareToken: Address;
   usdx: Address;
   collateralVault: Address;
+  aggregatorV3?: Address;
   assetId: Hex;
   assetDescription: string;
   minStake: number;
@@ -81,6 +82,9 @@ export interface Provenance {
 }
 
 export interface Health {
+  symbol: string;
+  rpc: string;
+  canRunRounds: boolean;
   ok: boolean;
   chainId: number;
   network: string;
