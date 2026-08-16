@@ -345,8 +345,10 @@ export async function runRound(
   }
   for (const s2 of outcome.submissions) {
     const delta = s2.stakeAfter - s2.stakeBefore;
-    if (s2.slashed) say("error", `${s2.agentId} slashed ${formatEther(-delta)} ${network().symbol}`);
-    else if (delta > 0n) say("ok", `${s2.agentId} rewarded +${formatEther(delta)} ${network().symbol}`);
+    // Bond movements are $SWARM, not the gas asset. Naming the wrong one here would
+    // misreport what an agent actually lost.
+    if (s2.slashed) say("error", `${s2.agentId} slashed ${formatEther(-delta)} SWARM`);
+    else if (delta > 0n) say("ok", `${s2.agentId} rewarded +${formatEther(delta)} SWARM`);
   }
   emit({kind: "done", outcome: serializeOutcome(outcome)});
   return outcome;
@@ -429,7 +431,7 @@ function report(o: RoundOutcome, finalizeTx: Hex): void {
     for (const s of slashed) {
       const loss = s.stakeBefore - s.stakeAfter;
       log(
-        `    ${s.agentId} lost ${formatEther(loss)} ${network().symbol} ` +
+        `    ${s.agentId} lost ${formatEther(loss)} SWARM ` +
           `(${((Number(loss) / Number(s.stakeBefore)) * 100).toFixed(1)}% of bond)`,
       );
     }
@@ -438,7 +440,7 @@ function report(o: RoundOutcome, finalizeTx: Hex): void {
   if (rewarded.length > 0) {
     log(`\n  rewarded from the slash pool:`);
     for (const s of rewarded) {
-      log(`    ${s.agentId} +${formatEther(s.stakeAfter - s.stakeBefore)} ${network().symbol}`);
+      log(`    ${s.agentId} +${formatEther(s.stakeAfter - s.stakeBefore)} SWARM`);
     }
   }
   log(`\n  finalize tx  ${explorerTx(finalizeTx)}`);

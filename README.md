@@ -43,7 +43,8 @@ Already cloned without `--recursive`? `git submodule update --init --recursive`.
 cd contracts && forge test
 ```
 
-87 tests, including one per failure mode in the security model below.
+115 tests, including one per failure mode in the security model below and one per
+property the bond economy depends on.
 
 **2. Configure**
 
@@ -61,7 +62,10 @@ cd contracts && forge script script/Deploy.s.sol --rpc-url bot_testnet --broadca
 ```
 
 Writes an address manifest to `contracts/deployments/<chainid>.json` that the agents and
-dashboard both read, so nothing is hardcoded.
+dashboard both read, so nothing is hardcoded. The same run issues $SWARM bonds to every
+`AGENT_*_ADDRESS` in your `.env` and seeds the redemption floor, so a fresh deployment can
+run a round immediately. If those addresses were not set, `node src/cli.ts mint` does the
+issuing afterwards.
 
 **4. Start the service and dashboard**
 
@@ -82,10 +86,16 @@ The CLI does the same thing, if you prefer it:
 
 ```bash
 cd agents
-node src/cli.ts fund              # deployer -> agent wallets
+node src/cli.ts fund              # native gas -> agent wallets
+node src/cli.ts mint              # $SWARM bonds -> agent wallets
 node src/cli.ts round             # research -> commit -> reveal -> finalize
 node src/cli.ts round --rogue comps   # same, with one corrupted agent
+node src/cli.ts keeper --every 600    # keep running rounds, indefinitely
 ```
+
+Gas and bonds are two different assets doing two different jobs: `fund` sends the coin that
+pays for transactions, `mint` issues the token an agent stands to lose. The round's
+pre-flight refuses to start if either is short, and names which one.
 
 ### Service endpoints
 
@@ -99,6 +109,9 @@ node src/cli.ts round --rogue comps   # same, with one corrupted agent
 | `POST` | `/api/round/run` | start a round; body `{"rogueAgents": ["comps"]}` optional |
 | `GET` | `/api/round/stream` | server-sent events for the running round (replays the transcript on connect) |
 | `GET` | `/api/round/status` | full transcript of the most recent run |
+| `GET` | `/api/keeper` | is the feed maintaining itself, and when is the next round due |
+| `POST` | `/api/keeper/start` | start the keeper; body `{"intervalSeconds": 600}` |
+| `POST` | `/api/keeper/stop` | stop it after the round in flight finishes |
 
 The dashboard reads every *consensus* figure — prices, stakes, reputation, slashes —
 straight from the contracts. This service only supplies what cannot live on chain: the
@@ -222,6 +235,64 @@ A broken input lands hundreds of percent out and is still caught.
 
 ---
 
+## The bond
+
+An agent's valuation is only worth trusting because being wrong costs it something. That
+something is **$SWARM**.
+
+**Why a token rather than the chain's native coin.** Bonding in the gas asset means a
+mainnet launch has to fund four agent wallets with real money before the oracle can produce
+its first price — a launch cost with no relationship to how much security the system needs
+on day one. $SWARM decouples them: deployment costs gas, and the bond is denominated in a
+token this system issues.
+
+**The obvious objection, answered rather than skipped.** A bond in a token the issuer
+prints freely is theatre. Three properties are what stop that here, and all three are
+checkable on chain:
+
+1. **The supply cap is set at construction and is immutable.** No function can raise it, so
+   the issuer cannot dilute a bond after an agent has posted it.
+2. **`SwarmRedeemer` holds real native coin** and exchanges it for burned $SWARM at a rate
+   fixed at deployment. That gives the bond a floor with a real exchange value. The rate is
+   immutable for the same reason the cap is: an operator who could reprice redemptions could
+   devalue a posted bond retroactively.
+3. **`backingBps()` reports what fraction of circulating supply that floor actually covers.**
+   The dashboard shows the number. It is currently 100%, and if it were 40% the interface
+   would say 40% — the claim is only worth anything if it can come out low.
+
+`lockBacking()` is how an operator permanently gives up the ability to withdraw the floor.
+Until it is called, the ability to drain it is a real trust assumption, and this paragraph
+is where that is stated rather than buried.
+
+```bash
+node src/cli.ts mint 100     # issue 100 $SWARM to every agent
+node src/cli.ts status       # bonds, reputation, and the current backing percentage
+```
+
+---
+
+## Keeping the price current
+
+An oracle that only updates when someone presses a button is a demo. The keeper is what
+makes it a feed:
+
+```bash
+node src/cli.ts keeper --every 600          # a round every 10 minutes, indefinitely
+node src/cli.ts keeper --every 600 --rogue comps   # continuously adversarial
+```
+
+It runs rounds sequentially, backs off exponentially when one fails — an RPC outage, an
+unavailable inference transport and empty wallets all get worse under retry pressure —
+refuses to collide with a round started from the dashboard, and finishes the round in
+flight before exiting on a signal. `GET /api/keeper` reports whether it is running, how
+many rounds it has completed and failed, and when the next one is due.
+
+It is a foreground process on purpose. An operator watching the log is the supervision, and
+anything longer-lived belongs to systemd or a container runtime that already knows how to
+restart things.
+
+---
+
 ## Integrating
 
 SwarmNAV ships a Chainlink-compatible view of each asset, so a protocol that already holds
@@ -309,10 +380,12 @@ was known, not written afterwards.
 Being explicit about what is real matters more than looking finished.
 
 **Shipped:**
-- Registered agent set with real BOT bonds
+- Registered agent set bonded in $SWARM, redeemable for the chain's native coin
 - Stake-weighted median, deviation cap, proportional slashing, reward redistribution
 - Reputation-weighted influence — new agents start at ~1% and earn weight over rounds
 - Optimistic dispute window with bonded challenges
+- A keeper that maintains the feed without a human
+- A Chainlink `AggregatorV3Interface` adapter an unmodified consumer can read
 
 **Designed, not built:**
 - Fully permissionless agent entry (the weighting already supports it; entry is gated)
@@ -348,9 +421,15 @@ permissionless later.
 ## Repository
 
 ```
-contracts/    Foundry — AgentRegistry, ConsensusRound, PriceFeed, RWACollateralVault
-  test/       85 tests; Adversarial.t.sol is one test per failure mode above
-agents/       Node + TypeScript — four agents, real inference, orchestrator, CLI, API
+contracts/
+  src/        AgentRegistry, ConsensusRound, PriceFeed, WeightedMedian
+              SwarmToken ($SWARM, the bond), SwarmRedeemer (its floor in native coin)
+              adapters/SwarmNAVAggregatorV3 — Chainlink-compatible view
+              examples/RWACollateralVault — a real consumer of the feed
+  test/       115 tests across 8 files; Adversarial.t.sol is one test per failure
+              mode above, SwarmToken.t.sol is one per bond-economy property
+agents/       Node + TypeScript — four agents, real inference, orchestrator,
+              keeper daemon, CLI, provenance API
 web/          React + viem dashboard
 ```
 
@@ -360,31 +439,47 @@ Run `node agents/src/cli.ts` with no arguments for the full command list.
 
 ## Live deployment — BOT Chain testnet (968)
 
-All verified on [scan.bohr.life](https://scan.bohr.life), with three valuation rounds run
-end to end against them.
+Every contract below is **source-verified on [scan.bohr.life](https://scan.bohr.life)** —
+click any address and read the code that is running. Seven valuation rounds have been run
+against them end to end.
 
-| Contract | Address |
-|---|---|
-| ConsensusRound | [`0x72380349F416Ace30A0d1D18c812106b0a3149a3`](https://scan.bohr.life/address/0x72380349F416Ace30A0d1D18c812106b0a3149a3) |
-| AgentRegistry | [`0xCF15Ca6ED2f340c16EF69805C117A6457502739C`](https://scan.bohr.life/address/0xCF15Ca6ED2f340c16EF69805C117A6457502739C) |
-| PriceFeed | [`0xc4dcA1d66abC8c6EDF4fc53c828BB58D1badB7a5`](https://scan.bohr.life/address/0xc4dcA1d66abC8c6EDF4fc53c828BB58D1badB7a5) |
-| RWACollateralVault | [`0xD838FD5C321CBE80e2C7ac4aE2C9420fb5D563C9`](https://scan.bohr.life/address/0xD838FD5C321CBE80e2C7ac4aE2C9420fb5D563C9) |
-| RWAShareToken | [`0xBd81eE90FDe10f007588c2cdEF65521A80982a86`](https://scan.bohr.life/address/0xBd81eE90FDe10f007588c2cdEF65521A80982a86) |
-| USDX | [`0xA9023B7A4Ed249D77fa16887C43E0a7bC11Abb8a`](https://scan.bohr.life/address/0xA9023B7A4Ed249D77fa16887C43E0a7bC11Abb8a) |
+| Contract | Address | |
+|---|---|---|
+| ConsensusRound | [`0x14Fe8f5041f9a8925dEc9BC93d178e210b0d33A6`](https://scan.bohr.life/address/0x14Fe8f5041f9a8925dEc9BC93d178e210b0d33A6) | commit–reveal, median, slashing |
+| AgentRegistry | [`0xA13ED5816bEbC78312D81D4c0c878BdD4cFb9fAD`](https://scan.bohr.life/address/0xA13ED5816bEbC78312D81D4c0c878BdD4cFb9fAD) | bonds, reputation, weight |
+| PriceFeed | [`0x7B12416E33f94A55f9933F4269C766EfdfeffBFD`](https://scan.bohr.life/address/0x7B12416E33f94A55f9933F4269C766EfdfeffBFD) | posted prices, dispute window |
+| SwarmToken | [`0x6f50B2544018868dB1557C06e56BaC746120aA5E`](https://scan.bohr.life/address/0x6f50B2544018868dB1557C06e56BaC746120aA5E) | $SWARM — the bond |
+| SwarmRedeemer | [`0x98F698e9dc8e8af014B674015D6A9A705b84DDbD`](https://scan.bohr.life/address/0x98F698e9dc8e8af014B674015D6A9A705b84DDbD) | the floor under it |
+| SwarmNAVAggregatorV3 | [`0x01EdF1548062C6f5515F63F9DB7194469897CC29`](https://scan.bohr.life/address/0x01EdF1548062C6f5515F63F9DB7194469897CC29) | Chainlink-compatible view |
+| RWACollateralVault | [`0x2B1477E3CA44624De9A169267ea274721D3DA429`](https://scan.bohr.life/address/0x2B1477E3CA44624De9A169267ea274721D3DA429) | a real consumer |
+| RWAShareToken | [`0xDd017a5F924D1983d2af36B90AE10227cA1eCe00`](https://scan.bohr.life/address/0xDd017a5F924D1983d2af36B90AE10227cA1eCe00) | the asset's shares |
+| USDX | [`0x3FeF6F9ef47D18BC0Df2852633Ef70Ca3c920B9A`](https://scan.bohr.life/address/0x3FeF6F9ef47D18BC0Df2852633Ef70Ca3c920B9A) | the lending unit of account |
 
-What those three rounds actually exercised, on chain:
+**The bond economy, as it stands right now:** 400 $SWARM issued against a 1,000,000 cap,
+with the redeemer holding 0.1 tBOT — **100% of circulating supply is redeemable**. The
+dashboard reads that percentage from the chain and shows it rather than asserting the bond
+is sound, because partial backing is a legitimate state and hiding it would make every
+other number less trustworthy.
 
-- **Round 1** — four independent valuations, median $6,310.155/share posted. The DCF agent
-  came in 21.4% low and was slashed; the other three were paid out of its bond.
-- **Round 2** — median $6,130.433. An agent slashed below the minimum bond in round 1 was
-  ejected, then re-bonded and rejoined carrying its damaged reputation forward.
-- **Round 3** — the income agent was fed a genuinely corrupted feed and returned
-  $25,373,061. The raw median moved to $7,011, but the **deviation cap clamped the posted
-  price to $6,743.476** — exactly 110% of round 2. That price was then **disputed, the
-  challenge upheld, and the record voided**; the feed re-anchored on round 2 and the lending
-  vault followed it rather than consuming the voided number.
+### What seven rounds actually exercised, on chain
 
-`TEST-PLAN.md` records all 79 verification items with their results.
+Prices moved from **$5,994.45** in round 1 to **$6,423.06** in round 7, through a high of
+$6,905.43 — a real series produced by four models reasoning independently each time, not a
+replayed fixture.
+
+The interesting part is the scoreboard. `comps`, `income` and `cost` are 7 for 7. The DCF
+agent is **4 for 7 — slashed three times**, because a ten-year discounted cash flow on an
+87%-occupied office in an oversupplied submarket lands systematically below a sales-
+comparison read of the same building. That is the reputation system doing exactly what it
+is for: `macro` still participates, still submits, and still gets counted, but its
+influence has fallen to 7.5% while the other three sit at 44.8%. Nobody tuned that. It is
+seven rounds of being wrong, compounding.
+
+Earlier deployments also exercised the paths this one has not yet hit: a corrupted-feed
+attack that produced a $28,148/share submission against a $6,130 median and lost 50% of its
+bond; a deviation-cap clamp; and a dispute that was raised, upheld, and voided the price so
+the feed re-anchored on the previous round. Those runs are recorded in `TEST-PLAN.md` with
+their transaction hashes. Press <kbd>A</kbd> in the dashboard to run the attack again.
 
 ## Networks
 

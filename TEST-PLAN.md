@@ -320,3 +320,61 @@ yet — then 4 after the next round, with `verified=true` on hash recomputation.
 | 131 | Mobile topbar keeps the wallet control reachable | **FAIL then PASS** — a new badge re-clipped it; diagnostics now step aside below 720px |
 | 132 | Sealed state reads in its assigned colour | **FAIL then PASS** — `.faint` was overriding the sealed magenta |
 | 133 | No horizontal overflow at 375px | **PASS** |
+
+---
+
+# Round 4 — completion audit
+
+Every item re-verified by running it, not by reading code. Gaps found are listed with the
+fix and the re-verification.
+
+## Found and fixed
+
+| # | Gap | Fix | Re-verified |
+|---|---|---|---|
+| 134 | No current contract verified on the explorer (0/9) | Verified all nine with exact constructor args pulled from the broadcast record | **9/9 VERIFIED** via Blockscout's own API |
+| 135 | README advertised the previous deployment's addresses | Section rewritten against the live manifest | every address resolves and is source-verified |
+| 136 | README claimed "All verified on scan.bohr.life" while none were | Claim is now true | — |
+| 137 | Dashboard labelled $SWARM bonds as "tBOT" | `stakeSymbol` threaded through the deployment payload | live DOM reads `109.637 SWARM` |
+| 138 | CLI `status` labelled bonds "tBOT" | Same fix; gas still reads tBOT, which is correct | `bond … SWARM  wallet 0.268 tBOT` |
+| 139 | Round report printed slashes and rewards in the gas asset | Bond movements print SWARM | round 9: `comps slashed 54.818… SWARM` |
+| 140 | `backingBps` — the number that decides whether a bond deters anything — was not in the UI at all | Read on chain, shown as a badge plus issued/cap and the floor | `100% BACKED`, `400 / 1000000 cap`, `0.1000 tBOT` |
+| 141 | Contracts list omitted SwarmToken and SwarmRedeemer | Both added with a one-line role | 9 contracts listed |
+| 142 | `cli status` listed only 4 of 9 contracts and no bond economy | Full list plus a bond-economy block | verified in output |
+| 143 | README said 85/87 tests | 115 | `forge test` reports 115 |
+| 144 | README said "79 verification items" | Replaced with an accurate description | — |
+| 145 | README "real BOT bonds" in the shipped list | Now names $SWARM and its redeemability | — |
+| 146 | README round narrative described the dead deployment | Rewritten from the live chain: 7 rounds, $5,994 → $6,423 | figures read from `recentHistory` |
+| 147 | README repo tree omitted SwarmToken, redeemer, keeper, adapter | Tree rewritten | — |
+| 148 | $SWARM economy and the keeper were undocumented | Two new README sections, including the objection that a self-issued bond is theatre and the three properties that answer it | — |
+| 149 | Quickstart omitted `mint`, so a fresh deploy could not bond | Documented, with the gas-vs-bond distinction | — |
+| 150 | Vault had zero debt — the consumer was never exercised on this deployment | Ran `cli lending` | real borrow tx, `totalDebt` 16057.64 USDX, LTV 25% |
+
+## Full re-measurement
+
+| Item | Result |
+|---|---|
+| Mock/stub/TODO/fake/placeholder in tracked code | **0 files** |
+| Contract tests | **115 passed, 0 failed** |
+| Web typecheck + production build | clean |
+| Design detector, full fidelity (parsers installed, not the regex fallback) | **zero findings** |
+| Contracts deployed with code | **9/9** |
+| Contracts source-verified on explorer | **9/9** |
+| `latestPrice` returns rather than reverts | round 9, $6,273/share |
+| Chainlink adapter agrees with the feed | same round, same answer |
+| Stake invariant on chain | `399999999999999999997 + 3 == 400000000000000000000` **holds** |
+| Redeemer backing | 10000 bps — fully backed |
+| Vault consuming the feed | debt 16057.64 USDX, healthy at 25% LTV |
+| Database | file-backed SQLite, WAL, schema v1, 44 submissions |
+| Provenance hash recomputation | `verified=true`, claude-opus-5, 3,301 chars |
+| Live US Treasury API | 08/14/2026, 10Y 4.68% |
+| API endpoints | 8/8 HTTP 200 |
+| Keeper | 7 rounds unattended |
+| Browser round trigger | round 8 ran and settled |
+| Browser attack trigger | round 9 — comps slashed 50%, **deviation cap engaged**, three agents rewarded |
+| Horizontal overflow at 375px | none |
+
+Round 9 is worth singling out: one round exercised the corrupted-feed attack, proportional
+slashing, the deviation cap clamping the posted price, and reputation-weighted reward
+redistribution — `macro` received 1.33 SWARM against `income` and `cost` at 26.74, because
+its reputation is 7.5% against their 44.8%. Nothing about that was staged.

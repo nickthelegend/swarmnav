@@ -60,3 +60,20 @@ export const vaultAbi = parseAbi([
 /** Mirrors IConsensusRound.RoundState. */
 export const ROUND_STATE = ["None", "Committing", "Revealing", "Finalized", "Failed"] as const;
 export type RoundStateName = (typeof ROUND_STATE)[number];
+
+/**
+ * The bond economy: what $SWARM exists and what stands behind it.
+ *
+ * `backingBps` is the number that decides whether slashing deters anything, so the
+ * dashboard reads it from the chain rather than repeating a claim about it.
+ */
+export const swarmTokenAbi = [
+  {type: "function", name: "totalSupply", stateMutability: "view", inputs: [], outputs: [{type: "uint256"}]},
+  {type: "function", name: "cap", stateMutability: "view", inputs: [], outputs: [{type: "uint256"}]},
+] as const;
+
+export const swarmRedeemerAbi = [
+  {type: "function", name: "backingBps", stateMutability: "view", inputs: [], outputs: [{type: "uint256"}]},
+  {type: "function", name: "rateWeiPerToken", stateMutability: "view", inputs: [], outputs: [{type: "uint256"}]},
+  {type: "function", name: "backingLocked", stateMutability: "view", inputs: [], outputs: [{type: "bool"}]},
+] as const;

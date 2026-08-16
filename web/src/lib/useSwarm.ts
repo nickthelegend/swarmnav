@@ -8,7 +8,15 @@ import {useCallback, useEffect, useState} from "react";
 import {formatEther, type Address, type Hex} from "viem";
 
 import {publicClientFor} from "./chain";
-import {agentRegistryAbi, consensusRoundAbi, priceFeedAbi, ROUND_STATE, vaultAbi} from "./abis";
+import {
+  agentRegistryAbi,
+  consensusRoundAbi,
+  priceFeedAbi,
+  ROUND_STATE,
+  swarmRedeemerAbi,
+  swarmTokenAbi,
+  vaultAbi,
+} from "./abis";
 import {api, type Deployment, type Methodology} from "./api";
 
 export interface AgentView {
@@ -79,6 +87,13 @@ export interface SwarmState {
   priceUnavailableReason: string | null;
   config: {maxDeviationBps: number; outlierThresholdBps: number; minQuorum: number} | null;
   totals: {staked: bigint; slashPool: bigint; minStake: bigint; roundCount: bigint} | null;
+  bond: {
+    supply: bigint;
+    cap: bigint;
+    backingBps: number;
+    floorWei: bigint;
+    locked: boolean;
+  } | null;
   vault: {
     maxLtvBps: bigint;
     liquidationThresholdBps: bigint;
@@ -99,6 +114,7 @@ const EMPTY: SwarmState = {
   priceUnavailableReason: null,
   config: null,
   totals: null,
+  bond: null,
   vault: null,
   loading: true,
   error: null,
@@ -293,6 +309,38 @@ export function useSwarm(chainId: number, pollMs = 6000) {
         pub.readContract({address: deployment.collateralVault, abi: vaultAbi, functionName: "totalDebt"}),
       ]);
 
+      // What the bond is actually worth. Read from chain, never asserted: a partially
+      // backed bond is a legitimate state for a young system, and hiding it would make
+      // every other number on the page less trustworthy rather than more.
+      const bondResults = deployment.swarmToken
+        ? await Promise.allSettled([
+            pub.readContract({address: deployment.swarmToken, abi: swarmTokenAbi, functionName: "totalSupply"}),
+            pub.readContract({address: deployment.swarmToken, abi: swarmTokenAbi, functionName: "cap"}),
+            pub.readContract({
+              address: deployment.swarmRedeemer!,
+              abi: swarmRedeemerAbi,
+              functionName: "backingBps",
+            }),
+            pub.getBalance({address: deployment.swarmRedeemer!}),
+            pub.readContract({
+              address: deployment.swarmRedeemer!,
+              abi: swarmRedeemerAbi,
+              functionName: "backingLocked",
+            }),
+          ])
+        : [];
+
+      const bond =
+        bondResults.length > 0 && bondResults.every((r) => r.status === "fulfilled")
+          ? {
+              supply: (bondResults[0] as PromiseFulfilledResult<bigint>).value,
+              cap: (bondResults[1] as PromiseFulfilledResult<bigint>).value,
+              backingBps: Number((bondResults[2] as PromiseFulfilledResult<bigint>).value),
+              floorWei: (bondResults[3] as PromiseFulfilledResult<bigint>).value,
+              locked: (bondResults[4] as PromiseFulfilledResult<boolean>).value,
+            }
+          : null;
+
       if (historyResult.status === "rejected") throw historyResult.reason;
       const history = historyResult.value as readonly {
         price: bigint;
@@ -363,6 +411,7 @@ export function useSwarm(chainId: number, pollMs = 6000) {
           voided: h.voided,
           capped: cappedFlags[i] ?? false,
         })),
+        bond,
         latestPrice,
         priceUnavailableReason,
         config: {

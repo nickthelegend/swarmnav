@@ -3,7 +3,7 @@
  * SwarmNAV operator CLI.
  *
  *   node src/cli.ts status                 inspect the live deployment
- *   node src/cli.ts fund [amount]          send native BOT from the deployer to each agent
+ *   node src/cli.ts fund [amount]          send native gas to each agent (not the bond)
  *   node src/cli.ts register               bond every agent into the registry
  *   node src/cli.ts round                  run one full valuation round
  *   node src/cli.ts round --rogue income      one agent on a corrupted data feed
@@ -63,7 +63,7 @@ async function main() {
           "SwarmNAV CLI",
           "",
           "  status                 inspect the live deployment",
-          "  fund [amount]          send native gas + bond funding to each agent",
+          "  fund [amount]          send native gas to each agent (bonds come from `mint`)",
           "  register               bond every agent into the registry",
           "  round [--rogue a,b]    run one full valuation round",
           "  keeper [--every N]     run rounds forever (N seconds between rounds)",
@@ -104,10 +104,28 @@ async function status() {
     ["ConsensusRound", d.consensusRound],
     ["AgentRegistry", d.agentRegistry],
     ["PriceFeed", d.priceFeed],
+    ["SwarmToken", d.swarmToken],
+    ["SwarmRedeemer", d.swarmRedeemer],
+    ["AggregatorV3", d.aggregatorV3],
     ["RWACollateralVault", d.collateralVault],
-  ] as const) {
-    console.log(`  ${name.padEnd(19)} ${explorerAddress(addr as Address)}`);
+  ] as [string, Address | undefined][]) {
+    if (addr) console.log(`  ${name.padEnd(19)} ${explorerAddress(addr)}`);
   }
+
+  // A bond only deters an attacker as far as $SWARM is worth something, so the coverage
+  // behind it is reported next to the addresses rather than left for someone to go and
+  // read off the chain themselves.
+  const [supply, backing] = await Promise.all([
+    pub.readContract({address: d.swarmToken, abi: ABI.swarmToken, functionName: "totalSupply"}),
+    pub.readContract({address: d.swarmRedeemer, abi: ABI.swarmRedeemer, functionName: "backingBps"}),
+  ]);
+  const floor = await pub.getBalance({address: d.swarmRedeemer});
+  console.log(
+    `\nbond economy` +
+      `\n  SWARM issued      ${formatEther(supply as bigint)}` +
+      `\n  redeemer holds    ${formatEther(floor)} ${sym()}` +
+      `\n  backing           ${(Number(backing as bigint) / 100).toFixed(1)}% of circulating supply`,
+  );
 
   console.log(`\nagents`);
   for (const id of AGENT_IDS) {
@@ -131,7 +149,7 @@ async function status() {
     const state = agent.registeredAt === 0n ? "unregistered" : agent.active ? "active" : "inactive";
     console.log(
       `  ${id.padEnd(7)} ${METHODOLOGIES[id].name.padEnd(24)} ${state.padEnd(13)} ` +
-        `bond ${formatEther(agent.stake).padStart(8)} ${sym()}  ` +
+        `bond ${formatEther(agent.stake).padStart(8)} SWARM  ` +
         `rep ${(Number(agent.reputation) / 100).toFixed(1).padStart(5)}%  ` +
         `weight ${formatEther(weight).padStart(8)}  ` +
         `wallet ${Number(formatEther(balance)).toFixed(3)} ${sym()}  ` +

@@ -32,6 +32,10 @@ export interface Deployment {
   agentAddresses: Record<string, Address>;
   explorer: string;
   symbol: string;
+  /** The bond asset. Distinct from `symbol`, which is the gas asset. */
+  stakeSymbol: string;
+  swarmToken?: Address;
+  swarmRedeemer?: Address;
 }
 
 export interface Methodology {

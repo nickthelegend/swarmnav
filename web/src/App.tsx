@@ -145,7 +145,7 @@ function Dashboard({health}: {health: Health}) {
   const [provenance, setProvenance] = useState<string | null>(null);
   const toastSeq = useRef(0);
 
-  const {deployment, agents, round, history, latestPrice, priceUnavailableReason, config, totals, vault} =
+  const {deployment, agents, round, history, latestPrice, priceUnavailableReason, config, totals, bond, vault} =
     swarm;
 
   const pushToast = useCallback((t: Omit<Toast, "id">) => {
@@ -633,7 +633,8 @@ function Dashboard({health}: {health: Health}) {
                               </div>
                             </td>
                             <td className="right num">
-                              {fmtEther(a.stake, 3)} <span className="faint">{deployment?.symbol}</span>
+                              {fmtEther(a.stake, 3)}{" "}
+                              <span className="faint">{deployment?.stakeSymbol ?? "SWARM"}</span>
                             </td>
                             <td>
                               <div className="row" style={{gap: 9, flexWrap: "nowrap"}}>
@@ -677,12 +678,23 @@ function Dashboard({health}: {health: Health}) {
           <section className="block">
             <div className="block-head">
               <h2>Bonded capital</h2>
+              <div className="spacer" />
+              {bond && (
+                <span
+                  className={`badge ${bond.backingBps >= 10_000 ? "good" : bond.backingBps >= 5_000 ? "head" : "alert"}`}
+                  title="Share of circulating $SWARM the redeemer could actually pay out in the gas asset"
+                >
+                  {(bond.backingBps / 100).toFixed(0)}% backed
+                </span>
+              )}
             </div>
             <div className="block-body">
               <div className="stat" style={{marginBottom: 12}}>
                 <div className="stat-value">
                   {totals ? fmtEther(totals.staked, 3) : "—"}{" "}
-                  <span className="faint" style={{fontSize: "var(--fs-sm)"}}>{deployment?.symbol}</span>
+                  <span className="faint" style={{fontSize: "var(--fs-sm)"}}>
+                    {deployment?.stakeSymbol ?? "SWARM"}
+                  </span>
                 </div>
               </div>
               <div className="kv">
@@ -697,7 +709,53 @@ function Dashboard({health}: {health: Health}) {
                 <span className="k">Rounds run</span>
                 <span className="v">{totals?.roundCount.toString() ?? "—"}</span>
               </div>
+              {bond && (
+                <>
+                  <div className="kv">
+                    <span className="k">
+                      <span
+                        className="term"
+                        title="$SWARM issued, against an immutable cap. The cap is what stops a posted bond being diluted."
+                      >
+                        $SWARM issued
+                      </span>
+                    </span>
+                    <span className="v">
+                      {fmtEther(bond.supply, 0)}{" "}
+                      <span className="faint">/ {fmtEther(bond.cap, 0)} cap</span>
+                    </span>
+                  </div>
+                  <div className="kv">
+                    <span className="k">
+                      <span
+                        className="term"
+                        title="Native coin held by the redeemer. This is the floor under every bond; slashing only deters an attacker as far as it goes."
+                      >
+                        Redemption floor
+                      </span>
+                    </span>
+                    <span className="v">
+                      {fmtEther(bond.floorWei, 4)} {deployment?.symbol}
+                      {bond.locked && (
+                        <span className="badge good" style={{marginLeft: 8}}>
+                          locked
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                </>
+              )}
             </div>
+            {bond && bond.backingBps < 10_000 && (
+              <div style={{padding: "0 var(--row) var(--row)"}}>
+                <Notice tone="head" icon="shield">
+                  <strong>The bond is {(bond.backingBps / 100).toFixed(0)}% backed.</strong> Slashing
+                  only deters an agent as far as $SWARM is worth something, and right now the
+                  redeemer could cover that share of circulating supply. Funding it deepens the
+                  floor under every bond.
+                </Notice>
+              </div>
+            )}
           </section>
 
           <section className="block">
@@ -750,6 +808,8 @@ function Dashboard({health}: {health: Health}) {
                   ["PriceFeed", deployment.priceFeed],
                   ["RWACollateralVault", deployment.collateralVault],
                   ["SwarmNAVAggregatorV3", deployment.aggregatorV3],
+                  ["SwarmToken", deployment.swarmToken],
+                  ["SwarmRedeemer", deployment.swarmRedeemer],
                   ["RWAShareToken", deployment.rwaShareToken],
                   ["USDX", deployment.usdx],
                 ] as [string, Address | undefined][]
@@ -762,6 +822,16 @@ function Dashboard({health}: {health: Health}) {
                       {name === "SwarmNAVAggregatorV3" && (
                         <span className="faint tiny" style={{marginLeft: 8}}>
                           Chainlink AggregatorV3Interface
+                        </span>
+                      )}
+                      {name === "SwarmToken" && (
+                        <span className="faint tiny" style={{marginLeft: 8}}>
+                          the bond asset
+                        </span>
+                      )}
+                      {name === "SwarmRedeemer" && (
+                        <span className="faint tiny" style={{marginLeft: 8}}>
+                          redeems $SWARM for {deployment.symbol}
                         </span>
                       )}
                     </span>
