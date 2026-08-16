@@ -95,12 +95,32 @@ const EMPTY: SwarmState = {
   error: null,
 };
 
+/**
+ * The deployment manifest and the asset dossier do not change while the page is open —
+ * addresses are fixed at deploy time and the dossier is issuer-disclosed material. They
+ * are fetched once and reused, so the poll loop only ever re-reads chain state. Without
+ * this, a dashboard left open all day refetches the same two static documents every few
+ * seconds for no reason.
+ */
+const staticCache = new Map<number, Promise<[Deployment, Awaited<ReturnType<typeof api.asset>>]>>();
+
+function loadStatic(chainId: number) {
+  let cached = staticCache.get(chainId);
+  if (!cached) {
+    cached = Promise.all([api.deployment(), api.asset()]);
+    // Do not cache a rejection — a transient failure must not poison every later poll.
+    cached.catch(() => staticCache.delete(chainId));
+    staticCache.set(chainId, cached);
+  }
+  return cached;
+}
+
 export function useSwarm(chainId: number, pollMs = 6000) {
   const [state, setState] = useState<SwarmState>(EMPTY);
 
   const refresh = useCallback(async () => {
     try {
-      const [deployment, asset] = await Promise.all([api.deployment(), api.asset()]);
+      const [deployment, asset] = await loadStatic(chainId);
       const pub = publicClientFor(chainId);
       const assetId = deployment.assetId as Hex;
 

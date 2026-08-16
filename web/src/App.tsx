@@ -93,6 +93,11 @@ function Dashboard({health}: {health: Health}) {
   const {deployment, agents, round, history, latestPrice, priceUnavailableReason, config, totals, vault} =
     swarm;
 
+  // A refresh that throws must be visible. Rendering placeholder dashes for every figure
+  // while silently swallowing the reason is worse than showing nothing — it looks like a
+  // system with no data rather than a system that failed to read it.
+  const loadError = swarm.error;
+
   const namedAgents = useMemo(
     () => [...agents].sort((a, b) => Number(b.weight - a.weight)),
     [agents],
@@ -159,6 +164,11 @@ function Dashboard({health}: {health: Health}) {
     );
   };
 
+  // Until the first read lands there is nothing truthful to show. Rendering the full
+  // dashboard with placeholder dashes looks identical to a live system holding no data,
+  // which is how a stalled read went unnoticed.
+  const firstLoad = swarm.loading && !deployment;
+
   const now = Math.floor(Date.now() / 1000);
   const canFinalize =
     round != null && (round.state === "Committing" || round.state === "Revealing") && now > round.revealDeadline;
@@ -205,6 +215,18 @@ function Dashboard({health}: {health: Health}) {
       </header>
 
       <main className="shell">
+        {loadError && (
+          <div className="notice bad" style={{marginBottom: 18}}>
+            <strong>Could not read chain state.</strong>
+            <div className="mono" style={{marginTop: 8, fontSize: 12.5, wordBreak: "break-word"}}>
+              {loadError}
+            </div>
+            <div style={{marginTop: 8}} className="faint">
+              Figures below may be stale or missing. Retrying automatically.
+            </div>
+          </div>
+        )}
+
         {toast && (
           <div className={`notice ${toast.bad ? "bad" : ""}`} style={{marginBottom: 18}}>
             {toast.text}
@@ -216,6 +238,16 @@ function Dashboard({health}: {health: Health}) {
                 </a>
               </>
             )}
+          </div>
+        )}
+
+        {firstLoad && (
+          <div className="notice" style={{marginBottom: 18}}>
+            <span className="badge info">
+              <span className="dot pulse" />
+              reading chain
+            </span>{" "}
+            Loading live state from {health.network}…
           </div>
         )}
 

@@ -1,0 +1,19 @@
+{
+  "agentRegistry": "0xCF15Ca6ED2f340c16EF69805C117A6457502739C",
+  "assetDescription": "Austin TX Class-B office, 42,000 sqft, 1998 build",
+  "assetId": "0x8af23854e0962122285c042e246c481e9bd34caca96574f52887deb51763aac0",
+  "chainId": 968,
+  "collateralVault": "0xD838FD5C321CBE80e2C7ac4aE2C9420fb5D563C9",
+  "commitWindow": 60,
+  "consensusRound": "0x72380349F416Ace30A0d1D18c812106b0a3149a3",
+  "deployer": "0x620F8aAAEc84d60AF55146edFD4dEBD37B54C43c",
+  "disputeWindow": 60,
+  "maxDeviationBps": 1000,
+  "minQuorum": 3,
+  "minStake": 250000000000000000,
+  "outlierThresholdBps": 2000,
+  "priceFeed": "0xc4dcA1d66abC8c6EDF4fc53c828BB58D1badB7a5",
+  "revealWindow": 180,
+  "rwaShareToken": "0xBd81eE90FDe10f007588c2cdEF65521A80982a86",
+  "usdx": "0xA9023B7A4Ed249D77fa16887C43E0a7bC11Abb8a"
+}

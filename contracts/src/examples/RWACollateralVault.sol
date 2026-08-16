@@ -119,7 +119,20 @@ contract RWACollateralVault is Ownable, ReentrancyGuard {
 
     function isLiquidatable(address user) public view returns (bool) {
         if (positions[user].debt == 0) return false;
-        return ltvBpsOf(user) > liquidationThresholdBps;
+        return _exceeds(positions[user].debt, collateralValueOf(user), liquidationThresholdBps);
+    }
+
+    /// @notice True if `debt` is strictly beyond `limitBps` of `value`.
+    /// @dev Cross-multiplies instead of computing an integer LTV first.
+    ///
+    ///      `debt * BPS / value` rounds DOWN, so a position slightly past the limit still
+    ///      reports a bps figure equal to it. At $63k of collateral one basis point is
+    ///      ~$6.31, which is exactly how much a borrower could draw beyond the ceiling
+    ///      before the truncated comparison noticed — making `availableToBorrow` and
+    ///      `borrow` disagree about the same position. Comparing the products is exact.
+    function _exceeds(uint256 debt, uint256 value, uint256 limitBps) private pure returns (bool) {
+        if (value == 0) return debt > 0;
+        return debt * BPS > value * limitBps;
     }
 
     /// @notice Additional loan tokens `user` could draw right now.
@@ -153,8 +166,9 @@ contract RWACollateralVault is Ownable, ReentrancyGuard {
 
         // Only pay for a valuation if there is debt that needs one.
         if (p.debt != 0) {
-            uint256 ltv = ltvBpsOf(msg.sender);
-            if (ltv > maxLtvBps) revert PositionUnhealthy(ltv, maxLtvBps);
+            if (_exceeds(p.debt, collateralValueOf(msg.sender), maxLtvBps)) {
+                revert PositionUnhealthy(ltvBpsOf(msg.sender), maxLtvBps);
+            }
         }
 
         collateralToken.safeTransfer(msg.sender, amount);
@@ -169,8 +183,9 @@ contract RWACollateralVault is Ownable, ReentrancyGuard {
         p.debt += amount;
         totalDebt += amount;
 
-        uint256 ltv = ltvBpsOf(msg.sender);
-        if (ltv > maxLtvBps) revert PositionUnhealthy(ltv, maxLtvBps);
+        if (_exceeds(p.debt, collateralValueOf(msg.sender), maxLtvBps)) {
+            revert PositionUnhealthy(ltvBpsOf(msg.sender), maxLtvBps);
+        }
 
         loanToken.safeTransfer(msg.sender, amount);
         emit Borrowed(msg.sender, amount, collateralValueOf(msg.sender));
@@ -201,8 +216,9 @@ contract RWACollateralVault is Ownable, ReentrancyGuard {
         if (p.debt == 0) revert NoDebt();
         if (repayAmount > p.debt) revert RepayExceedsDebt(repayAmount, p.debt);
 
-        uint256 ltv = ltvBpsOf(user);
-        if (ltv <= liquidationThresholdBps) revert PositionHealthy(ltv, liquidationThresholdBps);
+        if (!_exceeds(p.debt, collateralValueOf(user), liquidationThresholdBps)) {
+            revert PositionHealthy(ltvBpsOf(user), liquidationThresholdBps);
+        }
 
         (uint256 price,,) = collateralPrice();
 

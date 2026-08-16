@@ -179,6 +179,77 @@ contract IntegrationTest is Base {
         assertLt(seizedValue, 1_060_000e18, "and the bonus is bounded at 5%");
     }
 
+    /// @dev `availableToBorrow` and `borrow` must agree exactly about the same position.
+    ///
+    ///      They did not. `ltvBpsOf` divides before comparing, and that division rounds down,
+    ///      so a position pushed just past the ceiling still reported an LTV equal to the
+    ///      limit and the check passed. The gap is one basis point of collateral value —
+    ///      about $6 per $63k borrowed — money the vault would hand out beyond its own
+    ///      stated ceiling. Found by borrowing `availableToBorrow() + 1` against the live
+    ///      testnet deployment and watching it succeed.
+    function test_CannotBorrowOneWeiBeyondTheStatedCeiling() public {
+        _swarmValues(BASE_PRICE);
+
+        vm.startPrank(borrower);
+        shares.approve(address(vault), type(uint256).max);
+        vault.deposit(COLLATERAL_UNITS);
+
+        uint256 ceiling = vault.availableToBorrow(borrower);
+        assertEq(ceiling, 9_750_000e18, "50% of 10 shares at 1.95M");
+
+        // Drawing exactly the stated ceiling is allowed.
+        vault.borrow(ceiling);
+        assertEq(vault.ltvBpsOf(borrower), MAX_LTV, "position sits exactly at the ceiling");
+        assertEq(vault.availableToBorrow(borrower), 0, "and nothing remains");
+
+        // One wei beyond it is not, even though the truncated LTV still reads 5000.
+        vm.expectRevert(
+            abi.encodeWithSelector(RWACollateralVault.PositionUnhealthy.selector, MAX_LTV, MAX_LTV)
+        );
+        vault.borrow(1);
+        vm.stopPrank();
+    }
+
+    /// @dev The same truncation on the liquidation side, exercised at a debt that does NOT
+    ///      divide evenly — which is the only place the two forms disagree.
+    ///
+    ///      Debt of 9,750,000e18 - 1 against 19,500,000e18 of collateral is 4999.99…bps.
+    ///      Truncated, that reads 4999, so a 4999 threshold looks satisfied and the position
+    ///      appears healthy. Exactly, the debt is strictly past 4999 bps of value and the
+    ///      position is underwater. A borrower shielded by rounding is a bad debt the vault
+    ///      cannot liquidate.
+    function test_PositionFractionallyPastThresholdIsLiquidatable() public {
+        _swarmValues(BASE_PRICE);
+
+        uint256 justUnderHalf = 9_750_000e18 - 1;
+
+        vm.startPrank(borrower);
+        shares.approve(address(vault), type(uint256).max);
+        vault.deposit(COLLATERAL_UNITS);
+        vault.borrow(justUnderHalf);
+        vm.stopPrank();
+
+        assertEq(vault.ltvBpsOf(borrower), 4_999, "truncated LTV reads 4999");
+        assertFalse(vault.isLiquidatable(borrower), "healthy against the default 75% threshold");
+
+        // Tighten the threshold to exactly the figure the truncated LTV reports.
+        vm.prank(owner);
+        vault.setRiskParams(2_500, 4_999, LIQ_BONUS);
+
+        // Truncated comparison says 4999 > 4999 is false, so the position would look safe.
+        // Exact comparison sees debt*BPS strictly above value*4999, so it is not.
+        assertTrue(
+            vault.isLiquidatable(borrower),
+            "a position fractionally past the threshold must not be shielded by rounding"
+        );
+
+        // And it can actually be liquidated, not merely flagged.
+        vm.startPrank(liquidator);
+        usdx.approve(address(vault), type(uint256).max);
+        vault.liquidate(borrower, 1_000e18);
+        vm.stopPrank();
+    }
+
     /// @dev The Chainlink-shaped accessor, so an existing integration can swap SwarmNAV in.
     function test_ChainlinkShapedAccessorMatchesNativeAccessor() public {
         _swarmValues(BASE_PRICE);

@@ -37,9 +37,26 @@ export function chainFor(id: number) {
   return CHAINS[id as SupportedChainId] ?? BOT_TESTNET;
 }
 
+/**
+ * Read client for a chain.
+ *
+ * Batching is on because a dashboard refresh issues roughly two dozen `eth_call`s
+ * (per-agent state, per-submission state, history, vault). BOT Chain has no Multicall3
+ * deployed, but its RPC does accept JSON-RPC batch arrays, so viem collapses concurrent
+ * calls into a single HTTP request instead of two dozen.
+ *
+ * `batch: true` specifically, not `batch: {wait: N}`. Measured against this RPC, the
+ * explicit-wait form made four sequential reads take 3612ms against 604ms unbatched,
+ * because each lone call sits out the debounce window before it is flushed. `batch: true`
+ * matches unbatched latency sequentially and halves it for concurrent reads
+ * (158ms vs 318ms for four), which is the case that actually occurs here.
+ */
 export function publicClientFor(id: number) {
   const chain = chainFor(id);
-  return createPublicClient({chain, transport: http(chain.rpcUrls.default.http[0])});
+  return createPublicClient({
+    chain,
+    transport: http(chain.rpcUrls.default.http[0], {batch: true}),
+  });
 }
 
 export function explorerFor(id: number): string {

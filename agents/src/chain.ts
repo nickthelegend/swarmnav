@@ -76,8 +76,18 @@ export const ABI = {
   },
 };
 
+/**
+ * Read client. Batching collapses concurrent `eth_call`s into one HTTP request —
+ * BOT Chain has no Multicall3, but its RPC does accept JSON-RPC batch arrays.
+ *
+ * `batch: true`, not `batch: {wait: N}`: the explicit-wait form makes every lone
+ * sequential call sit out the debounce window, measured at ~6x slower on this RPC.
+ */
 export function publicClient(chainId: ChainId = CHAIN_ID) {
-  return createPublicClient({chain: chainFor(chainId), transport: http(network(chainId).rpc)});
+  return createPublicClient({
+    chain: chainFor(chainId),
+    transport: http(network(chainId).rpc, {batch: true}),
+  });
 }
 
 export function walletFor(privateKey: Hex, chainId: ChainId = CHAIN_ID) {
