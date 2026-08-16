@@ -9,6 +9,8 @@ import {PHASE_LABEL, PHASE_ORDER, useRoundStream, type Phase} from "./lib/useRou
 import {PriceHistory} from "./components/PriceHistory";
 import {ProvenanceDrawer} from "./components/ProvenanceDrawer";
 import {Icon} from "./components/Icon";
+import {Keeper} from "./components/Keeper";
+import {HelpOverlay} from "./components/HelpOverlay";
 import {AnimatedNumber, Copy, Hash, Skeleton, Toasts, useFlash, type Toast} from "./components/primitives";
 
 const usd = (wei: bigint, dp = 0) =>
@@ -68,21 +70,27 @@ export function App() {
   const [health, setHealth] = useState<Health | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
 
+  // Held in a ref so the poll and the on-demand refresh share one implementation, and a
+  // control that changes server state (the keeper) can pull the new state immediately
+  // rather than waiting out the interval.
+  const aliveRef = useRef(true);
+  const refreshHealth = useCallback(() => {
+    api
+      .health()
+      .then((h) => aliveRef.current && (setHealth(h), setHealthError(null)))
+      .catch((e) => aliveRef.current && setHealthError(e instanceof Error ? e.message : String(e)));
+  }, []);
+
   useEffect(() => {
-    let live = true;
-    const load = () =>
-      api
-        .health()
-        .then((h) => live && (setHealth(h), setHealthError(null)))
-        .catch((e) => live && setHealthError(e instanceof Error ? e.message : String(e)));
-    load();
+    aliveRef.current = true;
+    refreshHealth();
     // The API coming back up should recover the page on its own.
-    const t = setInterval(load, 10_000);
+    const t = setInterval(refreshHealth, 10_000);
     return () => {
-      live = false;
+      aliveRef.current = false;
       clearInterval(t);
     };
-  }, []);
+  }, [refreshHealth]);
 
   if (healthError && !health) {
     return (
@@ -129,12 +137,12 @@ export function App() {
     );
   }
 
-  return <Dashboard health={health} />;
+  return <Dashboard health={health} refreshHealth={refreshHealth} />;
 }
 
 /* ============================================================ dashboard */
 
-function Dashboard({health}: {health: Health}) {
+function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () => void}) {
   const chainId = health.chainId;
   const swarm = useSwarm(chainId);
   const stream = useRoundStream();
@@ -143,6 +151,7 @@ function Dashboard({health}: {health: Health}) {
   const [busy, setBusy] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [provenance, setProvenance] = useState<string | null>(null);
+  const [showHelp, setShowHelp] = useState(false);
   const toastSeq = useRef(0);
 
   const {deployment, agents, round, history, latestPrice, priceUnavailableReason, config, totals, bond, vault} =
@@ -267,6 +276,44 @@ function Dashboard({health}: {health: Health}) {
     void stream.start([]);
   }, [runBlocked, stream]);
 
+  const exportRound = useCallback(() => {
+    if (!round) return;
+    // Straight to the endpoint: it sets content-disposition, so the browser saves it
+    // rather than rendering 50KB of JSON into a tab.
+    const base = import.meta.env.VITE_API_URL ?? "http://localhost:8787";
+    window.location.href = `${base}/api/round/${round.roundId}/export`;
+  }, [round]);
+
+  const copyRoundAsMarkdown = useCallback(async () => {
+    if (!round) return;
+    const rows = round.submissions
+      .filter((s2) => s2.revealed)
+      .map(
+        (s2) =>
+          `| ${s2.agentId ?? s2.agent} | ${s2.methodology ?? ""} | ${usd(s2.price)} | ` +
+          `${(s2.deviationBps / 100).toFixed(1)}% | ${s2.slashed ? "slashed" : "accurate"} |`,
+      )
+      .join("\n");
+    const md = [
+      `### SwarmNAV round ${round.roundId} — ${deployment?.assetDescription ?? ""}`,
+      "",
+      `Posted price **${usd(round.finalPrice)}** per share` +
+        (round.capped ? ` (deviation cap engaged; raw median ${usd(round.rawMedian)})` : ""),
+      "",
+      "| Agent | Methodology | Valuation | Deviation | Outcome |",
+      "|---|---|---|---|---|",
+      rows,
+      "",
+      `Chain ${chainId} · ConsensusRound \`${deployment?.consensusRound ?? ""}\``,
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(md);
+      pushToast({kind: "good", title: "Round copied as markdown"});
+    } catch {
+      pushToast({kind: "alert", title: "Could not access the clipboard"});
+    }
+  }, [round, deployment, chainId, pushToast]);
+
   const startAttack = useCallback(() => {
     if (runBlocked) return;
     void stream.start(["comps"]);
@@ -279,18 +326,45 @@ function Dashboard({health}: {health: Health}) {
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
-      if (e.key === "Escape" && provenance) setProvenance(null);
+      if (e.key === "Escape") {
+        if (provenance) setProvenance(null);
+        else if (showHelp) setShowHelp(false);
+      }
+      if (e.key === "?") setShowHelp((v) => !v);
+      // A drawer is open: the round shortcuts would fire behind it.
+      if (provenance || showHelp) return;
       if (e.key.toLowerCase() === "r") startRound();
       if (e.key.toLowerCase() === "a") startAttack();
+      if (e.key.toLowerCase() === "e") exportRound();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [provenance, startRound, startAttack]);
+  }, [provenance, showHelp, startRound, startAttack, exportRound]);
 
-  // Deep link: ?round=N opens that round's provenance context on load.
+  // Deep links, so a judge can be sent straight to the evidence rather than told where to
+  // click: ?provenance=<hash> opens that document, ?round=N or ?agent=id scrolls to and
+  // highlights the row it names.
   useEffect(() => {
-    const hash = new URLSearchParams(window.location.search).get("provenance");
+    const q = new URLSearchParams(window.location.search);
+    const hash = q.get("provenance");
     if (hash) setProvenance(hash);
+
+    const target = q.get("agent") ?? (q.get("round") ? `round-${q.get("round")}` : null);
+    if (!target) return;
+    // The tables render after the first chain read, so wait for the node to exist.
+    let tries = 0;
+    const find = setInterval(() => {
+      const el = document.querySelector<HTMLElement>(`[data-deeplink="${CSS.escape(target)}"]`);
+      if (el) {
+        clearInterval(find);
+        el.scrollIntoView({behavior: "smooth", block: "center"});
+        el.classList.add("deeplink-target");
+        el.focus?.();
+      } else if (++tries > 40) {
+        clearInterval(find);
+      }
+    }, 250);
+    return () => clearInterval(find);
   }, []);
 
   const priceNumber = latestPrice ? Number(formatEther(latestPrice.price)) : null;
@@ -466,6 +540,8 @@ function Dashboard({health}: {health: Health}) {
           <LiveRound stream={stream} chainId={chainId} />
         )}
 
+        <Keeper health={health} onRefresh={refreshHealth} />
+
         {/* ------------------------------------------------------------ main */}
         <div className="grid main">
           <section className="block">
@@ -576,6 +652,8 @@ function Dashboard({health}: {health: Health}) {
             round={round}
             config={config}
             onAudit={(h) => setProvenance(h)}
+            onExport={exportRound}
+            onCopyMarkdown={copyRoundAsMarkdown}
           />
         )}
 
@@ -611,7 +689,13 @@ function Dashboard({health}: {health: Health}) {
                         const repPct = Number(a.reputationBps) / 100;
                         const live = stream.agents[a.agentId ?? ""];
                         return (
-                          <tr key={a.address} className="enter" style={{animationDelay: `${i * 45}ms`}}>
+                          <tr
+                            key={a.address}
+                            className="enter"
+                            style={{animationDelay: `${i * 45}ms`}}
+                            data-deeplink={a.agentId ?? a.address}
+                            tabIndex={-1}
+                          >
                             <td>
                               <div className="cell-stack">
                                 <span className="who">
@@ -852,6 +936,7 @@ function Dashboard({health}: {health: Health}) {
         </section>
       </main>
 
+      {showHelp && <HelpOverlay onClose={() => setShowHelp(false)} />}
       {provenance && (
         <ProvenanceDrawer sourceHash={provenance} chainId={chainId} onClose={() => setProvenance(null)} />
       )}
@@ -1035,10 +1120,14 @@ function Submissions({
   round,
   config,
   onAudit,
+  onExport,
+  onCopyMarkdown,
 }: {
   round: NonNullable<ReturnType<typeof useSwarm>["round"]>;
   config: ReturnType<typeof useSwarm>["config"];
   onAudit: (hash: string) => void;
+  onExport: () => void;
+  onCopyMarkdown: () => void;
 }) {
   const revealed = round.submissions.filter((s) => s.revealed);
   const outlierBps = config?.outlierThresholdBps ?? 2000;
@@ -1058,9 +1147,18 @@ function Submissions({
   return (
     <>
       <section className="block">
-        <div className="block-head">
+        <div className="block-head" data-deeplink={`round-${round.roundId.toString()}`}>
           <h2>Submissions · round {round.roundId.toString()}</h2>
           <span className="faint tiny">click a revealed row to audit the reasoning behind it</span>
+          <div className="spacer" />
+          <button type="button" className="btn ghost sm" onClick={onCopyMarkdown} title="Copy this round as a markdown table">
+            <Icon name="copy" size={13} />
+            Copy
+          </button>
+          <button type="button" className="btn ghost sm" onClick={onExport} title="Download the full auditable record as JSON">
+            <Icon name="external" size={13} />
+            Export
+          </button>
         </div>
         {revealed.length > 0 && (
           <div className="block-body" style={{paddingBottom: 4}}>

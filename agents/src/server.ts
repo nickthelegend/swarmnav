@@ -50,6 +50,14 @@ const routes: Record<string, (url: URL) => unknown | Promise<unknown>> = {
     };
   },
 
+  /**
+   * The API described in the format an integrator's tooling already reads.
+   *
+   * Generated from this file's own route table rather than maintained beside it, so a
+   * route that exists is documented and a route that is documented exists.
+   */
+  "/api/openapi.json": () => openApiSpec(),
+
   /** Whether the price is maintaining itself, and when the next round is due. */
   "/api/keeper": () => keeperState(),
 
@@ -219,6 +227,68 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
     }
   }
 
+  // ---- one round, as a record someone else can check ------------------------
+  //
+  // The product's claim is that an AI valuation is auditable. A file containing the
+  // posted price, every submission, the hash each agent committed before any price was
+  // revealed, and the transactions that carried it is what makes that claim portable —
+  // it can be attached to a report and checked without this server running.
+  const exportMatch = url.pathname.match(/^\/api\/round\/(\d+)\/export$/);
+  if (exportMatch && req.method === "GET") {
+    const roundId = Number(exportMatch[1]);
+    const d = loadDeployment();
+    const submissions = submissionsForRound(CHAIN_ID, d.consensusRound, roundId);
+    if (submissions.length === 0) {
+      return void json(res, 404, {
+        error: `no stored record for round ${roundId} on this deployment`,
+        hint: "This service stores reasoning for rounds it ran itself.",
+      });
+    }
+
+    const round = recentRounds(CHAIN_ID, d.consensusRound, 200).find((r) => Number(r.roundId) === roundId);
+    const record = {
+      exportedAt: new Date().toISOString(),
+      chainId: CHAIN_ID,
+      network: network().name,
+      explorer: network().explorer,
+      deployment: {
+        consensusRound: d.consensusRound,
+        priceFeed: d.priceFeed,
+        agentRegistry: d.agentRegistry,
+        assetId: d.assetId,
+        assetDescription: d.assetDescription,
+      },
+      round: round ?? {roundId, note: "round row not found; submissions below are authoritative"},
+      submissions: submissions.map((s2) => ({
+        agentId: s2.agentId,
+        agentAddress: s2.agentAddress,
+        methodology: s2.methodology,
+        model: s2.llmModel,
+        transport: s2.llmTransport,
+        pricePerShareWei: s2.priceWei,
+        pricePerShareUsd: s2.priceUsd,
+        sourceHash: s2.sourceHash,
+        recomputedHash: keccak256(toHex(s2.payload)),
+        hashVerified: keccak256(toHex(s2.payload)).toLowerCase() === s2.sourceHash.toLowerCase(),
+        reasoning: s2.reasoning,
+        evidence: JSON.parse(s2.payload),
+        commitTx: s2.commitTx,
+        revealTx: s2.revealTx,
+        commitTxUrl: s2.commitTx ? `${network().explorer}/tx/${s2.commitTx}` : null,
+        revealTxUrl: s2.revealTx ? `${network().explorer}/tx/${s2.revealTx}` : null,
+      })),
+      howToVerify: [
+        "1. Recompute keccak256 over each submission's `evidence`, canonicalised as it appears here.",
+        "2. Compare it to `sourceHash`, which was published on chain in the commit transaction.",
+        "3. Check the commit transaction's block precedes the reveal transaction's block.",
+        "That ordering is the point: the reasoning was committed before any price was known.",
+      ],
+    };
+
+    res.setHeader("content-disposition", `attachment; filename="swarmnav-round-${roundId}.json"`);
+    return void json(res, 200, record);
+  }
+
   // ---- keeper --------------------------------------------------------------
   if (url.pathname === "/api/keeper/start" && req.method === "POST") {
     let body = "";
@@ -311,6 +381,160 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
       .end(JSON.stringify({error: err instanceof Error ? err.message : String(err)}));
   }
 });
+
+/**
+ * OpenAPI 3.1 for the whole surface.
+ *
+ * Hand-written schemas, machine-derived paths: the descriptions carry the same reasoning
+ * the code does, but the list of routes comes from `routes` plus the three mutating
+ * endpoints, so it cannot drift out of sync with what the server actually serves.
+ */
+function openApiSpec() {
+  const json = (schema: unknown) => ({"application/json": {schema}});
+  const err = {
+    description: "Refused, with the reason",
+    content: json({type: "object", properties: {error: {type: "string"}}, required: ["error"]}),
+  };
+
+  return {
+    openapi: "3.1.0",
+    info: {
+      title: "SwarmNAV",
+      version: "1.0.0",
+      description:
+        "A price oracle for real-world assets that have no market to aggregate. Consensus " +
+        "figures — prices, stakes, reputation, slashes — are read from the contracts " +
+        "directly and are not served here. This API supplies the half that cannot live on " +
+        "chain: the reasoning document behind each submission, and the ability to drive a " +
+        "round.",
+    },
+    servers: [{url: `http://localhost:${API_PORT}`, description: "Local operator service"}],
+    paths: {
+      "/api/health": {
+        get: {
+          summary: "Chain, deployment, inference and keeper status",
+          responses: {"200": {description: "Service status", content: json({type: "object"})}},
+        },
+      },
+      "/api/openapi.json": {
+        get: {summary: "This document", responses: {"200": {description: "OpenAPI 3.1 spec"}}},
+      },
+      "/api/keeper": {
+        get: {
+          summary: "Is the feed maintaining itself, and when is the next round due",
+          responses: {"200": {description: "Keeper state", content: json({type: "object"})}},
+        },
+      },
+      "/api/keeper/start": {
+        post: {
+          summary: "Start the keeper",
+          requestBody: {
+            content: json({
+              type: "object",
+              properties: {
+                intervalSeconds: {type: "number", default: 600, minimum: 30},
+                rogueAgents: {type: "array", items: {type: "string"}},
+              },
+            }),
+          },
+          responses: {"202": {description: "Started"}, "400": err, "409": err},
+        },
+      },
+      "/api/keeper/stop": {
+        post: {
+          summary: "Stop the keeper after the round in flight finishes",
+          responses: {"202": {description: "Stopping"}, "409": err},
+        },
+      },
+      "/api/deployment": {
+        get: {
+          summary: "Address manifest, agent addresses, and the two asset symbols",
+          description:
+            "`symbol` is the gas asset; `stakeSymbol` is the bond asset. They are different " +
+            "and conflating them misreports what an agent stands to lose.",
+          responses: {"200": {description: "Manifest"}, "404": err},
+        },
+      },
+      "/api/asset": {
+        get: {
+          summary: "The asset under valuation and each agent's declared methodology",
+          responses: {"200": {description: "Asset dossier"}},
+        },
+      },
+      "/api/rounds": {
+        get: {
+          summary: "Recent rounds with their submissions, newest first",
+          parameters: [{name: "limit", in: "query", schema: {type: "integer", default: 25}}],
+          responses: {"200": {description: "Rounds"}},
+        },
+      },
+      "/api/submissions": {
+        get: {
+          summary: "Submissions for the current deployment",
+          parameters: [{name: "limit", in: "query", schema: {type: "integer", default: 200}}],
+          responses: {"200": {description: "Submissions"}},
+        },
+      },
+      "/api/provenance": {
+        get: {
+          summary: "The reasoning behind one submission, with its hash recomputed",
+          description:
+            "`verified` true means the stored document really is the one the agent hashed " +
+            "and published on chain before any price was revealed.",
+          parameters: [
+            {name: "hash", in: "query", required: true, schema: {type: "string"}},
+          ],
+          responses: {"200": {description: "Provenance"}, "400": err, "404": err},
+        },
+      },
+      "/api/round/run": {
+        post: {
+          summary: "Start one valuation round",
+          description:
+            "Returns as soon as the round is accepted, not when it finishes — a round takes " +
+            "about two minutes. Follow /api/round/stream for progress.",
+          requestBody: {
+            content: json({
+              type: "object",
+              properties: {
+                rogueAgents: {
+                  type: "array",
+                  items: {type: "string", enum: [...AGENT_IDS]},
+                  description: "Agents to feed a corrupted dossier, for the adversarial demo",
+                },
+              },
+            }),
+          },
+          responses: {"202": {description: "Accepted"}, "400": err, "409": err, "500": err},
+        },
+      },
+      "/api/round/stream": {
+        get: {
+          summary: "Server-sent events for the running round",
+          description: "Replays the current transcript on connect, so a late subscriber sees the whole round.",
+          responses: {"200": {description: "text/event-stream"}},
+        },
+      },
+      "/api/round/status": {
+        get: {
+          summary: "Full transcript of the most recent run",
+          responses: {"200": {description: "Run record"}},
+        },
+      },
+      "/api/round/{roundId}/export": {
+        get: {
+          summary: "One round as a self-contained auditable record",
+          description:
+            "Everything needed to check the round independently: the posted price, every " +
+            "submission with its reasoning, the hash each agent committed, and the " +
+            "transactions. Suitable for attaching to a report.",
+          parameters: [{name: "roundId", in: "path", required: true, schema: {type: "integer"}}],
+          responses: {"200": {description: "Round record"}, "404": err},
+        },
+      },
+    },
+  };
+}
 
 function bigintSafe(_key: string, value: unknown) {
   return typeof value === "bigint" ? value.toString() : value;

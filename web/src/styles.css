@@ -1518,3 +1518,111 @@ kbd {
   fill: var(--live-field);
   stroke: none;
 }
+
+/* ============================================================ keeper */
+
+/*
+ * Four figures on one row of the lattice. The keeper's whole job is answering "is this
+ * maintaining itself, and when does it next run", so those two are first and the
+ * reliability record sits beside them rather than in a separate region.
+ */
+.keeper-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 1px;
+  background: var(--rule);
+  border: 1px solid var(--rule);
+}
+.keeper-grid .stat {
+  background: var(--ground-2);
+  padding: var(--row-half) var(--row);
+  gap: 0;
+}
+.keeper-grid .stat-value.is-alert {
+  color: var(--alert);
+}
+
+.keeper-interval {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.keeper-interval select {
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink);
+  background: var(--ground-2);
+  border: 1px solid var(--edge);
+  border-radius: 0;
+  padding: 0 8px;
+  height: var(--row-2);
+  cursor: pointer;
+}
+.keeper-interval select:hover {
+  border-color: var(--live);
+}
+
+/* ============================================================ help overlay */
+
+.help {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(560px, calc(100vw - var(--row-2)));
+  background: var(--ground);
+  border: 1px solid var(--rule-bright);
+  z-index: 45;
+  animation: helpIn 180ms var(--ease);
+}
+@keyframes helpIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-50% + 8px));
+  }
+}
+
+.shortcuts {
+  margin: 0;
+  display: grid;
+  gap: var(--row-half);
+}
+.shortcut {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--row);
+}
+.shortcut dt {
+  display: flex;
+  gap: 5px;
+}
+.shortcut dd {
+  margin: 0;
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
+/*
+ * A row arrived at from a deep link. It holds the highlight rather than flashing once —
+ * someone who followed a link is still looking for the thing the link promised.
+ */
+/*
+ * Applied to the cells, not the row. A <tr> in a collapsed-border table does not reliably
+ * paint its own background, so colouring the row alone leaves the highlight invisible —
+ * which was the bug this replaced.
+ */
+.deeplink-target > td,
+.deeplink-target.block-head {
+  background: var(--live-field) !important;
+}
+.deeplink-target > td:first-child {
+  box-shadow: inset 2px 0 0 var(--live);
+}

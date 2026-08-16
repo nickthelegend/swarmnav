@@ -85,7 +85,21 @@ export interface Provenance {
   createdAt: string;
 }
 
+export interface KeeperState {
+  running: boolean;
+  startedAt: string | null;
+  intervalSeconds: number;
+  roundsCompleted: number;
+  roundsFailed: number;
+  consecutiveFailures: number;
+  nextRunAt: number | null;
+  lastError: string | null;
+  lastRunId: string | null;
+  stopping: boolean;
+}
+
 export interface Health {
+  keeper?: KeeperState;
   symbol: string;
   rpc: string;
   canRunRounds: boolean;
@@ -114,3 +128,22 @@ export const api = {
 };
 
 export const API_BASE = BASE;
+
+/** Starts the keeper. The feed maintains itself from here until it is stopped. */
+export async function startKeeper(intervalSeconds: number): Promise<KeeperState> {
+  const res = await fetch(`${BASE}/api/keeper/start`, {
+    method: "POST",
+    headers: {"content-type": "application/json"},
+    body: JSON.stringify({intervalSeconds}),
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+  return body as KeeperState;
+}
+
+export async function stopKeeper(): Promise<KeeperState> {
+  const res = await fetch(`${BASE}/api/keeper/stop`, {method: "POST"});
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+  return body as KeeperState;
+}
