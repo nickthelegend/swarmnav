@@ -122,6 +122,9 @@ export function useRoundStream(): RoundStream {
             setError(null);
             setPhase(null);
             setCountdown(null);
+            // The id belongs to the round being replayed; carrying the previous one over
+            // would label a running round with the number of the one before it.
+            setRoundId(null);
             break;
           }
           case "phase":
@@ -208,6 +211,8 @@ export function useRoundStream(): RoundStream {
       setError(null);
       setAgents({});
       setLog([]);
+      // Not known until the round is opened on chain, a step that comes after inference.
+      setRoundId(null);
     } catch (err) {
       setStartError(err instanceof Error ? err.message : String(err));
     } finally {
