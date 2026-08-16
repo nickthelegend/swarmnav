@@ -13,21 +13,47 @@
 import {createServer, type IncomingMessage, type ServerResponse} from "node:http";
 import {keccak256, toHex} from "viem";
 
-import {AGENT_IDS, API_PORT, CHAIN_ID, agentAddress, isDeployed, loadDeployment, network} from "./config.ts";
+import {
+  AGENT_IDS,
+  API_PORT,
+  CHAIN_ID,
+  agentAddress,
+  isDeployed,
+  loadDeployment,
+  network,
+  type AgentId,
+} from "./config.ts";
+import {RoundAlreadyRunning, activeRun, lastRun, startRound, subscribe} from "./roundRunner.ts";
 import {allSubmissions, recentRounds, submissionByHash, submissionsForRound} from "./db.ts";
 import {COMPARABLE_SALES, PROPERTY, SHARES_OUTSTANDING} from "./data/property.ts";
 import {METHODOLOGIES} from "./methodologies.ts";
 import {availableTransports} from "./llm.ts";
 
 const routes: Record<string, (url: URL) => unknown | Promise<unknown>> = {
-  "/api/health": async () => ({
-    ok: true,
-    chainId: CHAIN_ID,
-    network: network().name,
-    explorer: network().explorer,
-    deployed: isDeployed(),
-    inferenceTransports: await availableTransports(),
-  }),
+  "/api/health": async () => {
+    const run = lastRun();
+    return {
+      ok: true,
+      chainId: CHAIN_ID,
+      network: network().name,
+      explorer: network().explorer,
+      symbol: network().symbol,
+      rpc: network().rpc,
+      deployed: isDeployed(),
+      inferenceTransports: await availableTransports(),
+      canRunRounds: (await availableTransports()).length > 0 && isDeployed(),
+      round: run
+        ? {runId: run.runId, status: run.status, startedAt: run.startedAt, rogueAgents: run.rogueAgents}
+        : null,
+    };
+  },
+
+  /** Full transcript of the most recent run, for a client that arrives late. */
+  "/api/round/status": () => {
+    const run = lastRun();
+    if (!run) return {running: false, run: null};
+    return {running: run.status === "running", run};
+  },
 
   "/api/deployment": () => {
     if (!isDeployed()) throw new HttpError(404, `no deployment for chain ${CHAIN_ID}`);
@@ -130,12 +156,88 @@ function stripPayload<T extends {payload?: string}>(row: T): Omit<T, "payload"> 
   return rest;
 }
 
+/**
+ * Origin policy. Defaults to open because this runs on the operator's own machine beside
+ * the dashboard; SWARMNAV_ALLOWED_ORIGIN locks it down when it does not.
+ */
+const ALLOWED_ORIGIN = process.env.SWARMNAV_ALLOWED_ORIGIN ?? "*";
+
 const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
   const url = new URL(req.url ?? "/", `http://localhost:${API_PORT}`);
 
-  res.setHeader("access-control-allow-origin", "*");
+  res.setHeader("access-control-allow-origin", ALLOWED_ORIGIN);
   res.setHeader("access-control-allow-headers", "content-type");
+  res.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
   if (req.method === "OPTIONS") return void res.writeHead(204).end();
+
+  // ---- start a round -------------------------------------------------------
+  if (url.pathname === "/api/round/run" && req.method === "POST") {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+
+    let rogueAgents: AgentId[] = [];
+    if (body.trim()) {
+      try {
+        const parsed = JSON.parse(body) as {rogueAgents?: string[]};
+        rogueAgents = (parsed.rogueAgents ?? []).map((a) => a.trim()).filter(Boolean) as AgentId[];
+      } catch {
+        return void json(res, 400, {error: "body must be JSON"});
+      }
+      const unknown = rogueAgents.filter((a) => !AGENT_IDS.includes(a));
+      if (unknown.length > 0) {
+        return void json(res, 400, {error: `unknown agent(s): ${unknown.join(", ")}`, known: AGENT_IDS});
+      }
+    }
+
+    if (!isDeployed()) return void json(res, 409, {error: `no deployment for chain ${CHAIN_ID}`});
+    if ((await availableTransports()).length === 0) {
+      return void json(res, 409, {
+        error:
+          "No inference transport available. SwarmNAV performs real model inference and will not " +
+          "fabricate a valuation. Set ANTHROPIC_API_KEY, or sign in to the Claude CLI.",
+      });
+    }
+
+    try {
+      const run = startRound({rogueAgents});
+      return void json(res, 202, {runId: run.runId, rogueAgents: run.rogueAgents});
+    } catch (err) {
+      if (err instanceof RoundAlreadyRunning) {
+        return void json(res, 409, {error: err.message, runId: err.runId});
+      }
+      return void json(res, 500, {error: err instanceof Error ? err.message : String(err)});
+    }
+  }
+
+  // ---- live progress -------------------------------------------------------
+  if (url.pathname === "/api/round/stream") {
+    res.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache, no-transform",
+      connection: "keep-alive",
+      "x-accel-buffering": "no",
+    });
+
+    const send = (event: unknown) => res.write(`data: ${JSON.stringify(event, bigintSafe)}\n\n`);
+
+    // Replay what already happened so a late subscriber sees the whole round.
+    const run = lastRun();
+    if (run) {
+      send({kind: "replay", runId: run.runId, status: run.status, count: run.events.length});
+      for (const e of run.events) send(e);
+    }
+
+    const unsubscribe = subscribe(send);
+    // Comment frames keep proxies and browsers from closing an idle stream.
+    const beat = setInterval(() => res.write(": beat\n\n"), 15_000);
+
+    req.on("close", () => {
+      clearInterval(beat);
+      unsubscribe();
+      res.end();
+    });
+    return;
+  }
 
   const handler = routes[url.pathname];
   if (!handler) {
@@ -159,8 +261,23 @@ function bigintSafe(_key: string, value: unknown) {
   return typeof value === "bigint" ? value.toString() : value;
 }
 
+function json(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, {"content-type": "application/json"}).end(JSON.stringify(body, bigintSafe));
+}
+
 server.listen(API_PORT, () => {
-  console.log(`SwarmNAV provenance API on http://localhost:${API_PORT}`);
+  console.log(`SwarmNAV API on http://localhost:${API_PORT}`);
   console.log(`  chain ${CHAIN_ID} (${network().name})`);
-  for (const route of Object.keys(routes)) console.log(`  ${route}`);
+  for (const route of Object.keys(routes)) console.log(`  GET  ${route}`);
+  console.log(`  POST /api/round/run`);
+  console.log(`  GET  /api/round/stream   (server-sent events)`);
 });
+
+// Finish in-flight responses rather than dropping them on the floor.
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => {
+    console.log(`\n${signal} — closing`);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 3000).unref();
+  });
+}

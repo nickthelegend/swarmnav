@@ -11,7 +11,7 @@
  */
 import {formatEther, type Hex} from "viem";
 
-import {ABI, explorerTx, publicClient, send} from "./chain.ts";
+import {ABI, explorerTx, publicClient, send, walletFor} from "./chain.ts";
 import {
   AGENT_IDS,
   CHAIN_ID,
@@ -50,8 +50,76 @@ export interface RoundOutcome {
   }[];
 }
 
+/**
+ * A step in a round, emitted as it happens.
+ *
+ * The dashboard subscribes to these so a viewer watches the round unfold — inference
+ * finishing agent by agent, each commit landing, the window counting down — rather than
+ * staring at a spinner for two minutes and being handed a finished result. The round is
+ * the demo; hiding it behind a spinner throws the demo away.
+ */
+export type RoundEvent =
+  | {kind: "phase"; phase: "register" | "research" | "open" | "commit" | "reveal" | "finalize"; note?: string}
+  | {kind: "log"; level: "info" | "ok" | "warn" | "error"; message: string}
+  | {kind: "agent"; agentId: AgentId; state: "researching" | "valued" | "committed" | "revealed"; valuationUsd?: number; pricePerShareWei?: string; rogue?: boolean; tx?: string; ms?: number}
+  | {kind: "round"; roundId: string; commitDeadline?: number; revealDeadline?: number; tx?: string}
+  | {kind: "countdown"; secondsRemaining: number}
+  | {kind: "done"; outcome: SerializableOutcome}
+  | {kind: "failed"; error: string};
+
+/** RoundOutcome with bigints rendered as strings, for JSON transport. */
+export interface SerializableOutcome {
+  roundId: string;
+  state: string;
+  rawMedianWei: string;
+  finalPriceWei: string;
+  capped: boolean;
+  revealCount: number;
+  openTx: string;
+  finalizeTx: string;
+  submissions: {
+    agentId: string;
+    valuationUsd: number;
+    pricePerShareWei: string;
+    slashed: boolean;
+    stakeBefore: string;
+    stakeAfter: string;
+    deltaWei: string;
+    transport: string;
+    model: string;
+    sourceHash: string;
+  }[];
+}
+
+export type RoundEmitter = (e: RoundEvent) => void;
+
 const log = (msg: string) => console.log(msg);
 const usd = (n: number) => `$${n.toLocaleString(undefined, {maximumFractionDigits: 0})}`;
+
+export function serializeOutcome(o: RoundOutcome): SerializableOutcome {
+  return {
+    roundId: o.roundId.toString(),
+    state: o.state,
+    rawMedianWei: o.rawMedianWei.toString(),
+    finalPriceWei: o.finalPriceWei.toString(),
+    capped: o.capped,
+    revealCount: o.revealCount,
+    openTx: o.openTx,
+    finalizeTx: o.finalizeTx,
+    submissions: o.submissions.map((s) => ({
+      agentId: s.agentId,
+      valuationUsd: s.valuationUsd,
+      pricePerShareWei: s.pricePerShareWei.toString(),
+      slashed: s.slashed,
+      stakeBefore: s.stakeBefore.toString(),
+      stakeAfter: s.stakeAfter.toString(),
+      deltaWei: (s.stakeAfter - s.stakeBefore).toString(),
+      transport: s.transport,
+      model: s.model,
+      sourceHash: s.sourceHash,
+    })),
+  };
+}
 
 /**
  * @param rogueAgents Agents run against a deliberately corrupted data feed. Each one
@@ -65,10 +133,14 @@ const usd = (n: number) => `$${n.toLocaleString(undefined, {maximumFractionDigit
  *        rather than the median that bounds the damage.
  */
 export async function runRound(
-  opts: {agents?: AgentId[]; rogueAgents?: AgentId[]} = {},
+  opts: {agents?: AgentId[]; rogueAgents?: AgentId[]; onEvent?: RoundEmitter} = {},
 ): Promise<RoundOutcome> {
   const ids = opts.agents ?? [...AGENT_IDS];
   const rogue = new Set(opts.rogueAgents ?? []);
+  const emit: RoundEmitter = opts.onEvent ?? (() => {});
+  const say = (level: "info" | "ok" | "warn" | "error", message: string) => {
+    emit({kind: "log", level, message});
+  };
   const d = loadDeployment();
   const pub = publicClient();
 
@@ -76,26 +148,45 @@ export async function runRound(
   log(`asset: ${d.assetDescription}`);
 
   // 1. Make sure every agent is bonded and eligible.
+  emit({kind: "phase", phase: "register"});
+  await preflight(ids, emit);
   for (const id of ids) {
     const status = await ensureRegistered(id);
-    if (status !== "already") log(`  ${id}: ${status}`);
+    if (status !== "already") {
+      log(`  ${id}: ${status}`);
+      say("info", `${id}: ${status}`);
+    }
   }
 
   // 2. Research FIRST — real model inference, in parallel across agents.
   //    This happens before any round is open, because inference takes tens of seconds
   //    and the commit window must not be burning while the agents are still thinking.
   log(`\nresearching (${ids.length} agents, live inference)…`);
+  emit({kind: "phase", phase: "research"});
+  for (const id of ids) emit({kind: "agent", agentId: id, state: "researching", rogue: rogue.has(id)});
   const ctx = await buildContext(ids, false);
   const rogueCtx = rogue.size > 0 ? await buildContext([...rogue], true) : undefined;
   if (ctx.treasury) {
     log(`  live 10Y Treasury: ${ctx.treasury.tenYearPct}% (${ctx.treasury.date})`);
+    say("info", `live 10Y Treasury ${ctx.treasury.tenYearPct}% as of ${ctx.treasury.date}`);
   }
 
   const researched = await Promise.all(
     ids.map(async (id) => {
       const isRogue = rogue.has(id);
+      const startedAt = Date.now();
       const run = await research(id, isRogue ? rogueCtx! : ctx);
       const perShare = Number(run.pricePerShareWei) / 1e18;
+      emit({
+        kind: "agent",
+        agentId: id,
+        state: "valued",
+        valuationUsd: run.valuationUsd,
+        pricePerShareWei: run.pricePerShareWei.toString(),
+        rogue: isRogue,
+        ms: Date.now() - startedAt,
+      });
+      say(isRogue ? "warn" : "ok", `${id} valued the asset at ${usd(run.valuationUsd)}${isRogue ? " (corrupted feed)" : ""}`);
       log(
         `  ${id.padEnd(7)} ${METHODOLOGIES[id].name.padEnd(24)} ` +
           `${usd(run.valuationUsd).padStart(12)}  (${usd(perShare)}/share)` +
@@ -120,6 +211,9 @@ export async function runRound(
   })) as bigint;
 
   log(`\nround #${roundId} opened  ${explorerTx(openReceipt.hash)}`);
+  emit({kind: "phase", phase: "open"});
+  emit({kind: "round", roundId: roundId.toString(), tx: openReceipt.hash});
+  say("ok", `round #${roundId} opened on chain`);
   upsertRound({
     chainId: CHAIN_ID,
     roundId: Number(roundId),
@@ -131,12 +225,15 @@ export async function runRound(
 
   // 4. Commit — prices stay hidden until the window closes.
   log(`\ncommitting…`);
+  emit({kind: "phase", phase: "commit"});
   const runs = researched.map((r) => prepareSubmission(r, roundId));
   const stakesBefore = new Map<AgentId, bigint>();
   for (const run of runs) {
     stakesBefore.set(run.agentId, await stakeOf(run.address));
     const tx = await commit(run);
     log(`  ${run.agentId.padEnd(7)} ${explorerTx(tx)}`);
+    emit({kind: "agent", agentId: run.agentId, state: "committed", tx});
+    say("info", `${run.agentId} committed (price still sealed)`);
   }
 
   // 5. Wait out the commit window.
@@ -145,17 +242,34 @@ export async function runRound(
     abi: ABI.consensusRound,
     functionName: "getRound",
     args: [roundId],
-  })) as {commitDeadline: bigint};
-  await waitUntil(round.commitDeadline + 1n);
+  })) as {commitDeadline: bigint; revealDeadline: bigint};
+  emit({
+    kind: "round",
+    roundId: roundId.toString(),
+    commitDeadline: Number(round.commitDeadline),
+    revealDeadline: Number(round.revealDeadline),
+  });
+  await waitUntil(round.commitDeadline + 1n, emit);
 
   // 6. Reveal.
   log(`\nrevealing…`);
+  emit({kind: "phase", phase: "reveal"});
   for (const run of runs) {
     const tx = await reveal(run);
     log(`  ${run.agentId.padEnd(7)} ${explorerTx(tx)}`);
+    emit({
+      kind: "agent",
+      agentId: run.agentId,
+      state: "revealed",
+      tx,
+      valuationUsd: run.valuationUsd,
+      pricePerShareWei: run.pricePerShareWei.toString(),
+    });
+    say("ok", `${run.agentId} revealed ${usd(Number(run.pricePerShareWei) / 1e18)}/share`);
   }
 
   // 7. Finalize — aggregation, deviation cap, slashing and rewards all settle here.
+  emit({kind: "phase", phase: "finalize"});
   const finalizeReceipt = await send(deployerKey(), {
     address: d.consensusRound,
     abi: ABI.consensusRound,
@@ -223,7 +337,50 @@ export async function runRound(
   });
 
   report(outcome, finalizeReceipt.hash);
+
+  if (outcome.capped) {
+    say("warn", `deviation cap engaged — posted ${usd(Number(outcome.finalPriceWei) / 1e18)} not ${usd(Number(outcome.rawMedianWei) / 1e18)}`);
+  }
+  for (const s2 of outcome.submissions) {
+    const delta = s2.stakeAfter - s2.stakeBefore;
+    if (s2.slashed) say("error", `${s2.agentId} slashed ${formatEther(-delta)} ${network().symbol}`);
+    else if (delta > 0n) say("ok", `${s2.agentId} rewarded +${formatEther(delta)} ${network().symbol}`);
+  }
+  emit({kind: "done", outcome: serializeOutcome(outcome)});
   return outcome;
+}
+
+/**
+ * Refuses to start a round the operator cannot pay for.
+ *
+ * Discovering a shortfall midway leaves a round open with partial commits, which then
+ * has to time out before the asset is usable again. Cheaper to check first.
+ */
+async function preflight(ids: AgentId[], emit: RoundEmitter): Promise<void> {
+  const pub = publicClient();
+  const d = loadDeployment();
+  const minStake = (await pub.readContract({
+    address: d.agentRegistry,
+    abi: ABI.agentRegistry,
+    functionName: "minStake",
+  })) as bigint;
+
+  const short: string[] = [];
+  for (const id of ids) {
+    const balance = await pub.getBalance({address: agentAddress(id)});
+    // Enough for a bond if unregistered, plus commit and reveal gas.
+    if (balance < minStake / 4n) short.push(`${id} (${formatEther(balance)})`);
+  }
+  const deployerBalance = await pub.getBalance({address: walletFor(deployerKey()).account.address});
+  if (deployerBalance < 10n ** 16n) short.push(`deployer (${formatEther(deployerBalance)})`);
+
+  if (short.length > 0) {
+    const msg =
+      `Insufficient ${network().symbol} to run a round: ${short.join(", ")}. ` +
+      (CHAIN_ID === 968 ? "Top up at https://faucet.botchain.ai/basic" : "Fund these accounts first.");
+    emit({kind: "log", level: "error", message: msg});
+    throw new Error(msg);
+  }
 }
 
 function report(o: RoundOutcome, finalizeTx: Hex): void {
@@ -277,7 +434,7 @@ async function stakeOf(address: `0x${string}`): Promise<bigint> {
  * the two track each other; on a node that only mines when a transaction arrives, the
  * head block's timestamp stays frozen and the reveal would be rejected as early.
  */
-async function waitUntil(timestamp: bigint): Promise<void> {
+async function waitUntil(timestamp: bigint, emit: RoundEmitter = () => {}): Promise<void> {
   const pub = publicClient();
   let stalledSince: number | null = null;
 
@@ -301,8 +458,9 @@ async function waitUntil(timestamp: bigint): Promise<void> {
       }
     }
 
-    const remaining = Number(timestamp - (head > wall ? head : wall));
-    process.stdout.write(`\r  commit window closes in ${Math.max(remaining, 0)}s   `);
-    await new Promise((r) => setTimeout(r, 2000));
+    const remaining = Math.max(Number(timestamp - (head > wall ? head : wall)), 0);
+    process.stdout.write(`\r  commit window closes in ${remaining}s   `);
+    emit({kind: "countdown", secondsRemaining: remaining});
+    await new Promise((r) => setTimeout(r, 1000));
   }
 }
