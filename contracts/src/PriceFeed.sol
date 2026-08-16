@@ -203,8 +203,11 @@ contract PriceFeed is IPriceFeed, IPriceFeedWriter, Ownable, ReentrancyGuard {
     }
 
     /// @inheritdoc IPriceFeed
-    /// @dev Shaped like Chainlink's AggregatorV3Interface so an existing integration can swap
-    ///      SwarmNAV in with a one-line change. Applies the same safety checks as `latestPrice`.
+    /// @dev Returns the same tuple as Chainlink's `latestRoundData`, but multi-asset — it takes
+    ///      an `assetId`, so an existing Chainlink consumer cannot call it without being edited.
+    ///      For a genuine drop-in, deploy `adapters/SwarmNAVAggregatorV3`, which binds one asset
+    ///      and exposes the exact no-argument interface. Applies the same safety checks as
+    ///      `latestPrice`: this reverts rather than serving a stale, disputed or unmatured price.
     function latestRoundData(bytes32 assetId)
         external
         view

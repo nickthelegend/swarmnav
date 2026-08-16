@@ -9,6 +9,8 @@ import {ConsensusRound} from "../src/ConsensusRound.sol";
 import {PriceFeed} from "../src/PriceFeed.sol";
 import {RWAShareToken, USDX} from "../src/examples/DemoAssets.sol";
 import {RWACollateralVault} from "../src/examples/RWACollateralVault.sol";
+import {IPriceFeed} from "../src/interfaces/IPriceFeed.sol";
+import {SwarmNAVAggregatorV3} from "../src/adapters/SwarmNAVAggregatorV3.sol";
 
 /// @title Deploy
 /// @notice Deploys and wires a complete SwarmNAV instance, then writes an address manifest
@@ -80,6 +82,11 @@ contract Deploy is Script {
             500 // 5% liquidator bonus
         );
 
+        // A Chainlink-shaped view of this asset, so a protocol already holding an
+        // AggregatorV3Interface can point at SwarmNAV without touching its own code.
+        SwarmNAVAggregatorV3 aggregator =
+            new SwarmNAVAggregatorV3(IPriceFeed(address(feed)), ASSET_ID, string.concat("SwarmNAV ", ASSET_DESCRIPTION, " / USD"));
+
         // Seed the market so the lending flow is actually exercisable on-chain.
         usdx.mint(deployer, 50_000_000e18);
         shares.mint(deployer, 1_000e18);
@@ -89,7 +96,19 @@ contract Deploy is Script {
         vm.stopBroadcast();
 
         _report(feed, registry, consensus, shares, usdx, vault);
-        _writeManifest(deployer, feed, registry, consensus, shares, usdx, vault, p);
+        _writeManifest(
+            Deployed({
+                deployer: deployer,
+                feed: address(feed),
+                registry: address(registry),
+                consensus: address(consensus),
+                shares: address(shares),
+                usdx: address(usdx),
+                vault: address(vault),
+                aggregator: address(aggregator)
+            }),
+            p
+        );
     }
 
     /// @dev Windows are much shorter on testnet so a live demo round completes in under a
@@ -159,25 +178,30 @@ contract Deploy is Script {
         console2.logBytes32(ASSET_ID);
     }
 
-    function _writeManifest(
-        address deployer,
-        PriceFeed feed,
-        AgentRegistry registry,
-        ConsensusRound consensus,
-        RWAShareToken shares,
-        USDX usdx,
-        RWACollateralVault vault,
-        Params memory p
-    ) internal {
+    /// @dev Bundled into a struct because nine separate contract handles plus the
+    ///      parameter block overflows the stack in this function.
+    struct Deployed {
+        address deployer;
+        address feed;
+        address registry;
+        address consensus;
+        address shares;
+        address usdx;
+        address vault;
+        address aggregator;
+    }
+
+    function _writeManifest(Deployed memory d, Params memory p) internal {
         string memory key = "swarmnav";
         vm.serializeUint(key, "chainId", block.chainid);
-        vm.serializeAddress(key, "deployer", deployer);
-        vm.serializeAddress(key, "priceFeed", address(feed));
-        vm.serializeAddress(key, "agentRegistry", address(registry));
-        vm.serializeAddress(key, "consensusRound", address(consensus));
-        vm.serializeAddress(key, "rwaShareToken", address(shares));
-        vm.serializeAddress(key, "usdx", address(usdx));
-        vm.serializeAddress(key, "collateralVault", address(vault));
+        vm.serializeAddress(key, "deployer", d.deployer);
+        vm.serializeAddress(key, "priceFeed", d.feed);
+        vm.serializeAddress(key, "agentRegistry", d.registry);
+        vm.serializeAddress(key, "consensusRound", d.consensus);
+        vm.serializeAddress(key, "rwaShareToken", d.shares);
+        vm.serializeAddress(key, "usdx", d.usdx);
+        vm.serializeAddress(key, "collateralVault", d.vault);
+        vm.serializeAddress(key, "aggregatorV3", d.aggregator);
         vm.serializeBytes32(key, "assetId", ASSET_ID);
         vm.serializeString(key, "assetDescription", ASSET_DESCRIPTION);
         vm.serializeUint(key, "minStake", p.minStake);
