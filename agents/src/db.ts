@@ -17,6 +17,15 @@ import {DB_PATH} from "./config.ts";
 export interface SubmissionRecord {
   id?: number;
   chainId: number;
+  /**
+   * The ConsensusRound contract this round belongs to.
+   *
+   * Round ids restart at 1 on every deployment, so a chain id and a round id together do
+   * not identify a round — redeploying makes new round 1 collide with old round 1, and the
+   * store then answers a provenance query with a different deployment's reasoning. The
+   * contract address is what actually namespaces a round id.
+   */
+  consensusRound: string;
   roundId: number;
   agentId: string;
   agentAddress: string;
@@ -40,6 +49,8 @@ export interface SubmissionRecord {
 
 export interface RoundRecord {
   chainId: number;
+  /** See SubmissionRecord.consensusRound — round ids restart on every deployment. */
+  consensusRound: string;
   roundId: number;
   assetId: string;
   openedAt: string;
@@ -61,7 +72,13 @@ export function database(): DatabaseSync {
   db = new DatabaseSync(DB_PATH);
   db.exec("PRAGMA journal_mode = WAL");
 
-  db.exec(`
+  db.exec(SCHEMA_SQL);
+
+  migrate(db);
+  return db;
+}
+
+const SCHEMA_SQL = `
     CREATE TABLE IF NOT EXISTS submissions (
       id            INTEGER PRIMARY KEY AUTOINCREMENT,
       chainId       INTEGER NOT NULL,
@@ -81,7 +98,8 @@ export function database(): DatabaseSync {
       commitTx      TEXT,
       revealTx      TEXT,
       createdAt     TEXT    NOT NULL,
-      UNIQUE(chainId, roundId, agentId)
+      consensusRound TEXT   NOT NULL DEFAULT '',
+      UNIQUE(chainId, consensusRound, roundId, agentId)
     );
 
     CREATE TABLE IF NOT EXISTS rounds (
@@ -96,46 +114,114 @@ export function database(): DatabaseSync {
       capped        INTEGER,
       state         TEXT,
       note          TEXT,
-      PRIMARY KEY (chainId, roundId)
+      consensusRound TEXT   NOT NULL DEFAULT '',
+      PRIMARY KEY (chainId, consensusRound, roundId)
     );
 
-    CREATE INDEX IF NOT EXISTS idx_submissions_round ON submissions(chainId, roundId);
+    CREATE INDEX IF NOT EXISTS idx_submissions_round
+      ON submissions(chainId, consensusRound, roundId);
     CREATE INDEX IF NOT EXISTS idx_submissions_hash  ON submissions(sourceHash);
-  `);
+`;
 
-  return db;
+/**
+ * Schema versions, applied in order, tracked in SQLite's own `user_version`.
+ *
+ * Version 1 adds the deployment discriminator. A database written before it holds rounds
+ * from possibly several deployments under the same ids, and there is no way to attribute
+ * them after the fact — so they are left with an empty `consensusRound` rather than being
+ * guessed at. They stay reachable by `sourceHash`, which is globally unique, and they can
+ * never again collide with a round from a live deployment.
+ */
+const SCHEMA_VERSION = 1;
+
+function migrate(conn: DatabaseSync): void {
+  const [{user_version: current}] = conn.prepare("PRAGMA user_version").all() as {
+    user_version: number;
+  }[];
+  if (current >= SCHEMA_VERSION) return;
+
+  if (current < 1) {
+    const cols = conn.prepare("PRAGMA table_info(submissions)").all() as {name: string}[];
+    if (!cols.some((c) => c.name === "consensusRound")) {
+      // A pre-migration table carries the old UNIQUE constraint, which SQLite cannot alter
+      // in place. Rebuild it, keeping every row.
+      conn.exec("ALTER TABLE submissions RENAME TO submissions_v0");
+      conn.exec("ALTER TABLE rounds RENAME TO rounds_v0");
+      conn.exec(SCHEMA_SQL);
+      conn.exec(`
+        INSERT INTO submissions
+          (chainId, roundId, agentId, agentAddress, assetId, priceWei, priceUsd, sourceHash,
+           payload, reasoning, methodology, llmTransport, llmModel, salt, commitTx, revealTx,
+           createdAt, consensusRound)
+        SELECT chainId, roundId, agentId, agentAddress, assetId, priceWei, priceUsd, sourceHash,
+               payload, reasoning, methodology, llmTransport, llmModel, salt, commitTx, revealTx,
+               createdAt, ''
+        FROM submissions_v0;
+
+        INSERT INTO rounds
+          (chainId, roundId, assetId, openedAt, openTx, finalizeTx, rawMedianWei,
+           finalPriceWei, capped, state, note, consensusRound)
+        SELECT chainId, roundId, assetId, openedAt, openTx, finalizeTx, rawMedianWei,
+               finalPriceWei, capped, state, note, ''
+        FROM rounds_v0;
+
+        DROP TABLE submissions_v0;
+        DROP TABLE rounds_v0;
+      `);
+      console.log("provenance db: migrated to schema 1 (rounds namespaced by deployment)");
+    }
+  }
+
+  conn.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
 }
 
 export function recordSubmission(r: SubmissionRecord): void {
   database()
     .prepare(
       `INSERT INTO submissions
-        (chainId, roundId, agentId, agentAddress, assetId, priceWei, priceUsd, sourceHash,
-         payload, reasoning, methodology, llmTransport, llmModel, salt, commitTx, revealTx, createdAt)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-       ON CONFLICT(chainId, roundId, agentId) DO UPDATE SET
-         revealTx = excluded.revealTx, commitTx = COALESCE(submissions.commitTx, excluded.commitTx)`,
+        (chainId, consensusRound, roundId, agentId, agentAddress, assetId, priceWei, priceUsd,
+         sourceHash, payload, reasoning, methodology, llmTransport, llmModel, salt, commitTx,
+         revealTx, createdAt)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(chainId, consensusRound, roundId, agentId) DO UPDATE SET
+         sourceHash = excluded.sourceHash,
+         payload    = excluded.payload,
+         reasoning  = excluded.reasoning,
+         priceWei   = excluded.priceWei,
+         priceUsd   = excluded.priceUsd,
+         salt       = excluded.salt,
+         revealTx   = COALESCE(excluded.revealTx, submissions.revealTx),
+         commitTx   = COALESCE(submissions.commitTx, excluded.commitTx)`,
     )
     .run(
-      r.chainId, r.roundId, r.agentId, r.agentAddress, r.assetId, r.priceWei, r.priceUsd,
-      r.sourceHash, r.payload, r.reasoning, r.methodology, r.llmTransport, r.llmModel, r.salt,
-      r.commitTx ?? null, r.revealTx ?? null, r.createdAt,
+      r.chainId, r.consensusRound, r.roundId, r.agentId, r.agentAddress, r.assetId, r.priceWei,
+      r.priceUsd, r.sourceHash, r.payload, r.reasoning, r.methodology, r.llmTransport,
+      r.llmModel, r.salt, r.commitTx ?? null, r.revealTx ?? null, r.createdAt,
     );
 }
 
-export function setRevealTx(chainId: number, roundId: number, agentId: string, tx: string): void {
+export function setRevealTx(
+  chainId: number,
+  consensusRound: string,
+  roundId: number,
+  agentId: string,
+  tx: string,
+): void {
   database()
-    .prepare(`UPDATE submissions SET revealTx = ? WHERE chainId = ? AND roundId = ? AND agentId = ?`)
-    .run(tx, chainId, roundId, agentId);
+    .prepare(
+      `UPDATE submissions SET revealTx = ?
+       WHERE chainId = ? AND consensusRound = ? AND roundId = ? AND agentId = ?`,
+    )
+    .run(tx, chainId, consensusRound, roundId, agentId);
 }
 
 export function upsertRound(r: RoundRecord): void {
   database()
     .prepare(
-      `INSERT INTO rounds (chainId, roundId, assetId, openedAt, openTx, finalizeTx,
-                           rawMedianWei, finalPriceWei, capped, state, note)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?)
-       ON CONFLICT(chainId, roundId) DO UPDATE SET
+      `INSERT INTO rounds (chainId, consensusRound, roundId, assetId, openedAt, openTx,
+                           finalizeTx, rawMedianWei, finalPriceWei, capped, state, note)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(chainId, consensusRound, roundId) DO UPDATE SET
          finalizeTx    = COALESCE(excluded.finalizeTx, rounds.finalizeTx),
          rawMedianWei  = COALESCE(excluded.rawMedianWei, rounds.rawMedianWei),
          finalPriceWei = COALESCE(excluded.finalPriceWei, rounds.finalPriceWei),
@@ -144,15 +230,23 @@ export function upsertRound(r: RoundRecord): void {
          note          = COALESCE(excluded.note, rounds.note)`,
     )
     .run(
-      r.chainId, r.roundId, r.assetId, r.openedAt, r.openTx ?? null, r.finalizeTx ?? null,
+      r.chainId, r.consensusRound, r.roundId, r.assetId, r.openedAt, r.openTx ?? null,
+      r.finalizeTx ?? null,
       r.rawMedianWei ?? null, r.finalPriceWei ?? null, r.capped ?? null, r.state ?? null, r.note ?? null,
     );
 }
 
-export function submissionsForRound(chainId: number, roundId: number): SubmissionRecord[] {
+export function submissionsForRound(
+  chainId: number,
+  consensusRound: string,
+  roundId: number,
+): SubmissionRecord[] {
   return database()
-    .prepare(`SELECT * FROM submissions WHERE chainId = ? AND roundId = ? ORDER BY agentId`)
-    .all(chainId, roundId) as unknown as SubmissionRecord[];
+    .prepare(
+      `SELECT * FROM submissions
+       WHERE chainId = ? AND consensusRound = ? AND roundId = ? ORDER BY agentId`,
+    )
+    .all(chainId, consensusRound, roundId) as unknown as SubmissionRecord[];
 }
 
 export function submissionByHash(sourceHash: string): SubmissionRecord | undefined {
@@ -161,14 +255,24 @@ export function submissionByHash(sourceHash: string): SubmissionRecord | undefin
     .get(sourceHash) as unknown as SubmissionRecord | undefined;
 }
 
-export function recentRounds(chainId: number, limit = 25): RoundRecord[] {
+export function recentRounds(chainId: number, consensusRound: string, limit = 25): RoundRecord[] {
   return database()
-    .prepare(`SELECT * FROM rounds WHERE chainId = ? ORDER BY roundId DESC LIMIT ?`)
-    .all(chainId, limit) as unknown as RoundRecord[];
+    .prepare(
+      `SELECT * FROM rounds WHERE chainId = ? AND consensusRound = ?
+       ORDER BY roundId DESC LIMIT ?`,
+    )
+    .all(chainId, consensusRound, limit) as unknown as RoundRecord[];
 }
 
-export function allSubmissions(chainId: number, limit = 200): SubmissionRecord[] {
+export function allSubmissions(
+  chainId: number,
+  consensusRound: string,
+  limit = 200,
+): SubmissionRecord[] {
   return database()
-    .prepare(`SELECT * FROM submissions WHERE chainId = ? ORDER BY roundId DESC, agentId LIMIT ?`)
-    .all(chainId, limit) as unknown as SubmissionRecord[];
+    .prepare(
+      `SELECT * FROM submissions WHERE chainId = ? AND consensusRound = ?
+       ORDER BY roundId DESC, agentId LIMIT ?`,
+    )
+    .all(chainId, consensusRound, limit) as unknown as SubmissionRecord[];
 }

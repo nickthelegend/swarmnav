@@ -215,6 +215,7 @@ export async function runRound(
   emit({kind: "round", roundId: roundId.toString(), tx: openReceipt.hash});
   say("ok", `round #${roundId} opened on chain`);
   upsertRound({
+    consensusRound: d.consensusRound,
     chainId: CHAIN_ID,
     roundId: Number(roundId),
     assetId: d.assetId,
@@ -325,6 +326,7 @@ export async function runRound(
   };
 
   upsertRound({
+    consensusRound: d.consensusRound,
     chainId: CHAIN_ID,
     roundId: Number(roundId),
     assetId: d.assetId,

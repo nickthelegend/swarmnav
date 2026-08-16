@@ -135,6 +135,7 @@ export async function commit(run: AgentSubmission): Promise<Hex> {
   });
 
   recordSubmission({
+    consensusRound: loadDeployment().consensusRound,
     chainId: CHAIN_ID,
     roundId: Number(roundId),
     agentId: run.agentId,
@@ -167,7 +168,7 @@ export async function reveal(run: AgentSubmission): Promise<Hex> {
     args: [roundId, run.pricePerShareWei, run.salt, run.sourceHash],
   });
 
-  setRevealTx(CHAIN_ID, Number(roundId), run.agentId, hash);
+  setRevealTx(CHAIN_ID, loadDeployment().consensusRound, Number(roundId), run.agentId, hash);
   return hash;
 }
 

@@ -100,15 +100,16 @@ const routes: Record<string, (url: URL) => unknown | Promise<unknown>> = {
   /** Recent rounds with their submissions, newest first. */
   "/api/rounds": (url) => {
     const limit = Number(url.searchParams.get("limit") ?? 25);
-    return recentRounds(CHAIN_ID, limit).map((r) => ({
+    const deployment = loadDeployment().consensusRound;
+    return recentRounds(CHAIN_ID, deployment, limit).map((r) => ({
       ...r,
-      submissions: submissionsForRound(CHAIN_ID, r.roundId).map(stripPayload),
+      submissions: submissionsForRound(CHAIN_ID, deployment, r.roundId).map(stripPayload),
     }));
   },
 
   "/api/submissions": (url) => {
     const limit = Number(url.searchParams.get("limit") ?? 200);
-    return allSubmissions(CHAIN_ID, limit).map(stripPayload);
+    return allSubmissions(CHAIN_ID, loadDeployment().consensusRound, limit).map(stripPayload);
   },
 
   /**
