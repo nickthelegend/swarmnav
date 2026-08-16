@@ -1,0 +1,21 @@
+{
+  "name": "@swarmnav/agents",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "SwarmNAV off-chain valuation agents: independent AI appraisers that stake, reason, and settle on-chain.",
+  "engines": {
+    "node": ">=22.6"
+  },
+  "scripts": {
+    "swarmnav": "node src/cli.ts",
+    "register": "node src/cli.ts register",
+    "round": "node src/cli.ts round",
+    "status": "node src/cli.ts status",
+    "serve": "node src/server.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.117.1",
+    "viem": "^2.21.54"
+  }
+}

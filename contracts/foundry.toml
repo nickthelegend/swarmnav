@@ -10,6 +10,9 @@ evm_version = "cancun"
 bytecode_hash = "none"
 gas_reports = ["AgentRegistry", "ConsensusRound", "PriceFeed"]
 
+# Deploy scripts write an address manifest that the agents and frontend both read.
+fs_permissions = [{access = "read-write", path = "./deployments"}]
+
 remappings = [
     "@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/",
     "forge-std/=lib/forge-std/src/",
