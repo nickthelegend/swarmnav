@@ -138,8 +138,53 @@ export async function send(
   });
 
   const hash = await client.writeContract(sim);
-  const receipt = await pub.waitForTransactionReceipt({hash, timeout: 120_000});
+  const receipt = await waitForReceipt(pub, hash, chainId);
   if (receipt.status !== "success") throw new Error(`Transaction reverted: ${hash}`);
 
   return {hash, gasUsed: receipt.gasUsed, blockNumber: receipt.blockNumber};
+}
+
+/**
+ * Waits for a receipt, and does not mistake a slow transaction for a failed one.
+ *
+ * This chain occasionally takes several minutes to include a transaction. The previous
+ * 120-second wait turned that into a thrown error, which aborted the round — while the
+ * transaction went on to succeed. A round was abandoned mid-reveal because of it, leaving
+ * the round open on chain with work that had actually landed.
+ *
+ * A submitted transaction is either pending or mined; neither state is a failure. So the
+ * timeout is raised to something realistic for this chain, and when it does elapse the
+ * receipt is polled for directly before giving up — the transaction may simply have been
+ * confirmed a moment after the wait expired. Only a genuine absence is an error, and it
+ * says so with the hash, so an operator can look it up rather than guess.
+ */
+async function waitForReceipt(
+  pub: ReturnType<typeof publicClient>,
+  hash: Hex,
+  chainId: ChainId,
+): Promise<{status: string; gasUsed: bigint; blockNumber: bigint}> {
+  try {
+    return (await pub.waitForTransactionReceipt({
+      hash,
+      timeout: 300_000,
+      pollingInterval: 2_000,
+      retryCount: 10,
+    })) as never;
+  } catch (err) {
+    // The wait gave up. Ask the chain directly a few more times before calling it lost.
+    for (let attempt = 0; attempt < 15; attempt++) {
+      await new Promise((r) => setTimeout(r, 4_000));
+      try {
+        const receipt = await pub.getTransactionReceipt({hash});
+        if (receipt) return receipt as never;
+      } catch {
+        // Not mined yet; getTransactionReceipt throws rather than returning null.
+      }
+    }
+    throw new Error(
+      `Transaction ${hash} was submitted but is still not confirmed after 6 minutes. ` +
+        `It may yet land — check ${explorerTx(hash, chainId)} before re-running, so the ` +
+        `same action is not submitted twice.`,
+    );
+  }
 }

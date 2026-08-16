@@ -1372,21 +1372,41 @@ kbd {
  */
 .copy,
 .hash a,
-.agent-cell a {
+.agent-cell a,
+.what,
+.btn.sm {
   position: relative;
 }
 .copy::after,
 .hash a::after,
-.agent-cell a::after {
+.agent-cell a::after,
+.what::after,
+.btn.sm::after {
   content: "";
   position: absolute;
   inset: -10px -8px;
 }
+
+/*
+ * A coarse pointer needs a target it can actually hit. `.what` is a 30px methodology
+ * link inside a table row and `.btn.sm` is a 30px control; both are drawn small on
+ * purpose, so the touch area grows without the mark growing with it.
+ */
 @media (pointer: coarse) {
   .copy::after,
   .hash a::after,
-  .agent-cell a::after {
+  .agent-cell a::after,
+  .what::after,
+  .btn.sm::after {
     inset: -15px -12px;
+  }
+  /* The row itself is the primary target here; the link inside it must not swallow
+     the row's own tap area, so its overlay stays within the row's bounds. */
+  .what::after {
+    inset: -7px -10px;
+  }
+  .btn.sm {
+    height: var(--row-2);
   }
 }
 

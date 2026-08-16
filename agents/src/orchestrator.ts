@@ -374,10 +374,27 @@ async function preflight(ids: AgentId[], emit: RoundEmitter): Promise<void> {
   const noGas: string[] = [];
   const noBond: string[] = [];
 
+  // Price the round rather than guessing at it.
+  //
+  // A fixed wei threshold was wrong here in both directions: it does not move with the
+  // gas price, and the figure originally chosen (0.001) was below what a round actually
+  // costs. An agent holding 0.00145 passed the check and then died at its commit,
+  // leaving a round open with partial commits — exactly the outcome this function exists
+  // to prevent. The budget below is measured from real rounds on this chain: a commit is
+  // ~120k gas, a reveal ~150k, and an approval ~50k for an agent that is not yet bonded.
+  const gasPrice = await pub.getGasPrice();
+  const PER_AGENT_GAS = 400_000n; // commit + reveal + approval, with headroom
+  const DEPLOYER_GAS = 900_000n; // openRound + finalize, which iterates the active set
+  const agentFloor = gasPrice * PER_AGENT_GAS;
+  const deployerFloor = gasPrice * DEPLOYER_GAS;
+
   for (const id of ids) {
     const gas = await pub.getBalance({address: agentAddress(id)});
-    // Commit and reveal, plus an approval if this agent is not bonded yet.
-    if (gas < 10n ** 15n) noGas.push(`${id} (${formatEther(gas)} ${network().symbol})`);
+    if (gas < agentFloor) {
+      noGas.push(
+        `${id} (has ${formatEther(gas)}, needs ${formatEther(agentFloor)} ${network().symbol})`,
+      );
+    }
 
     const registered = (await pub.readContract({
       address: d.agentRegistry,
@@ -395,8 +412,10 @@ async function preflight(ids: AgentId[], emit: RoundEmitter): Promise<void> {
   }
 
   const deployerBalance = await pub.getBalance({address: walletFor(deployerKey()).account.address});
-  if (deployerBalance < 10n ** 16n) {
-    noGas.push(`deployer (${formatEther(deployerBalance)} ${network().symbol})`);
+  if (deployerBalance < deployerFloor) {
+    noGas.push(
+      `deployer (has ${formatEther(deployerBalance)}, needs ${formatEther(deployerFloor)} ${network().symbol})`,
+    );
   }
 
   if (noGas.length > 0) {
