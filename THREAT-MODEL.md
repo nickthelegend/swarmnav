@@ -203,7 +203,7 @@ collateral at zero and liquidate every position it holds.
 `latestRoundData()`. There is no code path that returns a stale, zero, disputed, voided or
 unmatured price.
 
-**Evidence.** `test_AggregatorRevertsWhenNoPriceHasEverBeenPosted`,
+**Evidence.** `test_RevertsWhenNoPriceHasEverBeenPosted`,
 `test_ARevertNeverDegradesIntoAZeroAnswer`, plus four refusal cases in the adapter suite.
 Verified live: calling `latestPrice` for an unregistered asset reverts rather than
 returning zero.

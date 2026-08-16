@@ -143,6 +143,11 @@ node src/cli.ts mint              # $SWARM bonds -> agent wallets
 node src/cli.ts round             # research -> commit -> reveal -> finalize
 node src/cli.ts round --rogue comps   # same, with one corrupted agent
 node src/cli.ts keeper --every 600    # keep running rounds, indefinitely
+node src/cli.ts register          # bond every agent into the registry
+node src/cli.ts lending           # exercise the vault against the live feed
+node src/cli.ts verify <hash>     # recompute one submission's provenance hash
+node src/cli.ts backup            # safe copy of the provenance database
+node src/cli.ts check             # verify the database and report what it holds
 ```
 
 Gas and bonds are two different assets doing two different jobs: `fund` sends the coin that
@@ -157,6 +162,8 @@ pre-flight refuses to start if either is short, and names which one.
 | `GET` | `/api/deployment` | address manifest + agent addresses |
 | `GET` | `/api/asset` | the asset under valuation and each agent's methodology |
 | `GET` | `/api/rounds` | recent rounds with their submissions |
+| `GET` | `/api/submissions` | every submission on the current deployment |
+| `GET` | `/api/agent?id=` | one agent's full record — every valuation it has submitted |
 | `GET` | `/api/provenance?hash=` | the reasoning document behind a `sourceHash`, with the hash recomputed |
 | `POST` | `/api/round/run` | start a round; body `{"rogueAgents": ["comps"]}` optional |
 | `GET` | `/api/round/stream` | server-sent events for the running round (replays the transcript on connect) |
@@ -164,6 +171,8 @@ pre-flight refuses to start if either is short, and names which one.
 | `GET` | `/api/keeper` | is the feed maintaining itself, and when is the next round due |
 | `POST` | `/api/keeper/start` | start the keeper; body `{"intervalSeconds": 600}` |
 | `POST` | `/api/keeper/stop` | stop it after the round in flight finishes |
+| `GET` | `/api/round/{id}/export` | one round as a self-contained auditable record |
+| `GET` | `/api/openapi.json` | this table, machine-readable (OpenAPI 3.1) |
 
 The dashboard reads every *consensus* figure — prices, stakes, reputation, slashes —
 straight from the contracts. This service only supplies what cannot live on chain: the

@@ -520,6 +520,24 @@ function openApiSpec() {
           responses: {"200": {description: "Asset dossier"}},
         },
       },
+      "/api/agent": {
+        get: {
+          summary: "One agent's full record — every submission it has made",
+          description:
+            "Deviation is computed against each round's raw median, which is what the " +
+            "contract judged the agent on, rather than against the posted price — the " +
+            "posted price may have been clamped by the deviation cap.",
+          parameters: [
+            {
+              name: "id",
+              in: "query",
+              required: true,
+              schema: {type: "string", enum: [...AGENT_IDS]},
+            },
+          ],
+          responses: {"200": {description: "Agent record"}, "400": err, "404": err},
+        },
+      },
       "/api/rounds": {
         get: {
           summary: "Recent rounds with their submissions, newest first",
