@@ -145,7 +145,7 @@ export function Hash({
 
 export interface Toast {
   id: number;
-  kind: "pos" | "neg" | "info";
+  kind: "good" | "alert" | "info";
   title: string;
   detail?: string;
   href?: string;
@@ -163,7 +163,7 @@ export function Toasts({items, dismiss}: {items: Toast[]; dismiss: (id: number) 
       {items.map((t) => (
         <div key={t.id} className={`toast ${t.kind}`}>
           <Icon
-            name={t.kind === "pos" ? "checkCircle" : t.kind === "neg" ? "alert" : "info"}
+            name={t.kind === "good" ? "checkCircle" : t.kind === "alert" ? "alert" : "info"}
             size={15}
           />
           <div style={{minWidth: 0}}>

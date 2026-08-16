@@ -278,3 +278,45 @@ Pressed <kbd>A</kbd> on the page. No CLI involved.
 This is the product's entire thesis, executed on a live chain from a single keypress: an AI
 agent given bad evidence produced a confidently wrong number, the swarm ignored it, the
 chain took half its bond, and the agents who were right were paid out of it.
+
+---
+
+# Round 3 — $SWARM bonds, the keeper, and the committed visual world
+
+| # | Item | Result |
+|---|---|---|
+| 118 | Agents bond $SWARM rather than the gas asset | **PASS** — all four registered on a fresh deployment via approve-then-register |
+| 119 | Deploy issues bonds and seeds the floor in one run | **PASS** — 400 SWARM to 4 agents, 0.1 BOT to the redeemer |
+| 120 | `backingBps` reports real coverage | **PASS** — 10000 (fully backed at current supply), read from chain |
+| 121 | Redemption refuses rather than partially filling | **PASS** — 16/16 in `SwarmToken.t.sol` |
+| 122 | The keeper runs rounds unattended | **PASS** — rounds 1, 2 and 3 ran with no human input between them |
+| 123 | The keeper survives and reports failure | **PASS** — exponential backoff, `lastError`, `nextRunAt` on `/api/keeper` |
+| 124 | Pre-flight distinguishes gas from bond | **PASS** — separate messages naming the missing asset |
+| 125 | Provenance survives a redeploy | **FAIL then PASS** — see below |
+
+**The one that mattered.** After redeploying, the provenance drawer could not find the
+reasoning behind any current submission. Cause: the store was keyed on
+`(chainId, roundId, agentId)`, and round ids restart at 1 on every deployment — so the new
+round 1 collided with the old round 1, and the upsert refreshed only the transaction
+columns. The store was holding one deployment's reasoning under another deployment's round.
+
+Fixed at the root: `consensusRound` is now part of the key, with a versioned migration
+(`PRAGMA user_version`) that rebuilds the tables and preserves every legacy row under an
+empty deployment id rather than guessing which deployment they came from. Those rows stay
+reachable by `sourceHash`, which is globally unique, and can never again be served as
+belonging to a live deployment. Verified: the API returned 0 rows for the current
+deployment immediately after migrating — correct, since none had been recorded against it
+yet — then 4 after the next round, with `verified=true` on hash recomputation.
+
+## Visual world
+
+| # | Item | Result |
+|---|---|---|
+| 126 | Detector clean at full fidelity | **PASS** — `[]`, exit 0, with the HTML/CSS parser modules installed so it is not the degraded regex fallback |
+| 127 | No radius, shadow, blur or gradient in the built DOM | **PASS** — sampled every element: `borderRadius` 0 everywhere, `boxShadow` none everywhere |
+| 128 | No nested containers | **PASS** — 10 blocks, 0 nested |
+| 129 | Every text colour clears 4.5:1 on the ground | **FAIL then PASS** — the label ink measured 3.58:1 and was raised to 4.91:1 |
+| 130 | Control boundaries clear 3:1 | **FAIL then PASS** — button borders measured 1.82:1; interactive edges got their own token at 3.18:1 |
+| 131 | Mobile topbar keeps the wallet control reachable | **FAIL then PASS** — a new badge re-clipped it; diagnostics now step aside below 720px |
+| 132 | Sealed state reads in its assigned colour | **FAIL then PASS** — `.faint` was overriding the sealed magenta |
+| 133 | No horizontal overflow at 375px | **PASS** |

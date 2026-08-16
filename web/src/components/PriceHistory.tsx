@@ -89,17 +89,10 @@ export function PriceHistory({history}: {history: PricePoint[]}) {
         onMouseMove={onMove}
         onMouseLeave={() => setHover(null)}
       >
-        <defs>
-          <linearGradient id="swarmFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--accent-hi)" stopOpacity="0.22" />
-            <stop offset="100%" stopColor="var(--accent-hi)" stopOpacity="0" />
-          </linearGradient>
-        </defs>
-
         <line className="grid-line" x1={0} y1={y(max)} x2={W} y2={y(max)} />
         <line className="grid-line" x1={0} y1={y(min)} x2={W} y2={y(min)} />
 
-        <path className="area" d={area} fill="url(#swarmFill)" />
+        <path className="area" d={area} />
         <path
           className="line"
           d={line}
@@ -152,7 +145,7 @@ export function PriceHistory({history}: {history: PricePoint[]}) {
             <span className="faint tiny">
               {points.some((p) => p.capped) ? (
                 <>
-                  <span style={{color: "var(--warn)"}}>◦</span> ringed point = deviation cap engaged
+                  <span style={{color: "var(--head)"}}>◦</span> ringed point = deviation cap engaged
                 </>
               ) : (
                 "hover for the round behind each point"

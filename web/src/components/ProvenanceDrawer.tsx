@@ -119,7 +119,7 @@ export function ProvenanceDrawer({
 
         <div className="drawer-body">
           {error && (
-            <div className="notice neg">
+            <div className="notice alert">
               <Icon name="alert" size={15} className="ico" />
               <div>
                 <strong>No stored document for this hash.</strong>
@@ -146,11 +146,11 @@ export function ProvenanceDrawer({
           {data && (
             <>
               <div className="row" style={{marginBottom: 18}}>
-                <span className={`badge ${data.verified ? "pos" : "neg"}`}>
+                <span className={`badge ${data.verified ? "good" : "alert"}`}>
                   <Icon name={data.verified ? "checkCircle" : "xCircle"} size={12} />
                   {data.verified ? "Provenance verified" : "Hash mismatch"}
                 </span>
-                <span className="badge accent">
+                <span className="badge live">
                   ${data.priceUsd.toLocaleString(undefined, {maximumFractionDigits: 0})} / share
                 </span>
                 {data.payload?.output?.confidence && (
@@ -167,8 +167,7 @@ export function ProvenanceDrawer({
                 </p>
               )}
 
-              <div className="panel" style={{marginBottom: 20}}>
-                <div className="panel-body" style={{padding: "4px 14px"}}>
+              <div style={{marginBottom: "var(--row)"}}>
                   <div className="kv">
                     <span className="k">Committed on chain</span>
                     <span className="v">
@@ -207,17 +206,16 @@ export function ProvenanceDrawer({
                       </span>
                     </div>
                   )}
-                </div>
               </div>
 
-              <div className="section-head" style={{marginTop: 0}}>
+              <div className="drawer-section">
                 <h2>Reasoning</h2>
               </div>
               <div className="reasoning">{data.reasoning}</div>
 
               {assumptions.length > 0 && (
                 <>
-                  <div className="section-head">
+                  <div className="drawer-section">
                     <h2>Key assumptions</h2>
                   </div>
                   <ul className="assumptions">
@@ -228,14 +226,14 @@ export function ProvenanceDrawer({
                 </>
               )}
 
-              <div className="section-head">
+              <div className="drawer-section">
                 <h2>Evidence the agent was given</h2>
               </div>
               <pre className="payload">{String(data.payload?.rawPrompt ?? "(not recorded)")}</pre>
 
-              <div className="section-head">
+              <div className="drawer-section">
                 <h2>Full hashed document</h2>
-                <span className="hint">this exact text hashes to the value above</span>
+                <span className="faint tiny">this exact text hashes to the value above</span>
               </div>
               <pre className="payload">{JSON.stringify(data.payload, null, 2)}</pre>
             </>

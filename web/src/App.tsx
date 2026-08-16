@@ -50,12 +50,12 @@ function Notice({
   children,
   style,
 }: {
-  tone?: "plain" | "accent" | "warn" | "neg";
+  tone?: "plain" | "live" | "head" | "alert";
   icon?: "info" | "alert" | "checkCircle" | "shield" | "gavel" | "bolt";
   children: React.ReactNode;
   style?: React.CSSProperties;
 }) {
-  const fallback = tone === "neg" || tone === "warn" ? "alert" : "info";
+  const fallback = tone === "alert" || tone === "head" ? "alert" : "info";
   return (
     <div className={`notice${tone === "plain" ? "" : ` ${tone}`}`} style={style}>
       <Icon name={icon ?? fallback} size={15} className="ico" />
@@ -87,7 +87,7 @@ export function App() {
   if (healthError && !health) {
     return (
       <Shell>
-        <Notice tone="neg">
+        <Notice tone="alert">
           <strong>Cannot reach the SwarmNAV service.</strong>
           <div style={{marginTop: 6}}>
             Start it with <code>cd agents &amp;&amp; npm run serve</code>. The dashboard reads every
@@ -117,7 +117,7 @@ export function App() {
   if (!health.deployed) {
     return (
       <Shell right={<span className="badge">{health.network}</span>}>
-        <Notice tone="warn">
+        <Notice tone="head">
           <strong>No SwarmNAV deployment on chain {health.chainId}.</strong>
           <div style={{marginTop: 6}}>
             Deploy the contracts, then reload:
@@ -175,7 +175,7 @@ function Dashboard({health}: {health: Health}) {
     announced.current.add(key);
 
     pushToast({
-      kind: "pos",
+      kind: "good",
       title: `Round #${outcome.roundId ?? ""} settled`,
       detail: outcome.capped ? "Deviation cap engaged — posted price clamped." : undefined,
     });
@@ -184,12 +184,12 @@ function Dashboard({health}: {health: Health}) {
   }, [outcome]);
 
   useEffect(() => {
-    if (stream.error) pushToast({kind: "neg", title: "Round failed", detail: stream.error});
+    if (stream.error) pushToast({kind: "alert", title: "Round failed", detail: stream.error});
   }, [stream.error, pushToast]);
 
   useEffect(() => {
     if (!stream.startError) return;
-    pushToast({kind: "neg", title: "Could not start the round", detail: stream.startError});
+    pushToast({kind: "alert", title: "Could not start the round", detail: stream.startError});
     stream.clearStartError();
   }, [stream.startError, stream, pushToast]);
 
@@ -205,10 +205,10 @@ function Dashboard({health}: {health: Health}) {
       setAccount(addr);
       const hash = await fn(addr);
       await publicClientFor(chainId).waitForTransactionReceipt({hash});
-      pushToast({kind: "pos", title: `${label} confirmed`, href: txLink(chainId, hash)});
+      pushToast({kind: "good", title: `${label} confirmed`, href: txLink(chainId, hash)});
       await swarm.refresh();
     } catch (e) {
-      pushToast({kind: "neg", title: label, detail: e instanceof Error ? e.message : String(e)});
+      pushToast({kind: "alert", title: label, detail: e instanceof Error ? e.message : String(e)});
     } finally {
       setBusy(null);
     }
@@ -304,13 +304,13 @@ function Dashboard({health}: {health: Health}) {
           <div className="spacer" />
 
           {stream.running && (
-            <span className="badge accent">
-              <span className="dot live" />
+            <span className="badge live roundlive">
+              <span className="cell" />
               round live
             </span>
           )}
           <span className="badge network" title={`${health.rpc ?? ""}`}>
-            <span className="dot" style={{color: loadError ? "var(--neg)" : "var(--pos)"}} />
+            <span className="cell" style={{color: loadError ? "var(--alert)" : "var(--good)"}} />
             {health.network}
           </span>
           <span className="badge diagnostic" title="Real model inference — no fallback valuation exists">
@@ -318,8 +318,8 @@ function Dashboard({health}: {health: Health}) {
           </span>
 
           {account ? (
-            <span className="badge pos">
-              <span className="dot" />
+            <span className="badge good">
+              <span className="cell" />
               <span className="mono">
                 {account.slice(0, 6)}…{account.slice(-4)}
               </span>
@@ -331,7 +331,7 @@ function Dashboard({health}: {health: Health}) {
               onClick={() =>
                 connectWallet(chainId)
                   .then(setAccount)
-                  .catch((e) => pushToast({kind: "neg", title: "Wallet", detail: e.message}))
+                  .catch((e) => pushToast({kind: "alert", title: "Wallet", detail: e.message}))
               }
             >
               <Icon name="wallet" size={14} />
@@ -343,7 +343,7 @@ function Dashboard({health}: {health: Health}) {
 
       <main className="shell">
         {loadError && (
-          <Notice tone="neg" style={{marginBottom: 16}}>
+          <Notice tone="alert" style={{marginBottom: 16}}>
             <strong>Could not read chain state.</strong>
             <div className="mono tiny" style={{marginTop: 6, overflowWrap: "anywhere"}}>{loadError}</div>
             <div className="faint" style={{marginTop: 6}}>
@@ -352,11 +352,22 @@ function Dashboard({health}: {health: Health}) {
           </Notice>
         )}
 
-        {/* ---------------------------------------------------------- hero */}
-        <section className="panel raised hero">
-          <div className="hero-main">
-            <div className="stat-label">Consensus price · per share</div>
+        {/* --------------------------------------------------- consensus price */}
+        <section className="block">
+          <div className="block-head">
+            <h2>Consensus price</h2>
+            <span className="faint tiny mono">{deployment?.assetDescription}</span>
+            <div className="spacer" />
+            {latestPrice && (
+              <span className="badge live">
+                <span className="cell" />
+                servable
+              </span>
+            )}
+          </div>
 
+          <div className="price-region">
+            <div className="price-figure">
             {firstLoad ? (
               <div style={{margin: "10px 0 8px"}}>
                 <Skeleton w="52%" h={52} />
@@ -368,6 +379,7 @@ function Dashboard({health}: {health: Health}) {
                   value={priceNumber}
                   format={(n) => n.toLocaleString(undefined, {maximumFractionDigits: 0})}
                 />
+                <span className="unit">per share</span>
               </div>
             ) : (
               <div className="price-display unavailable">Not servable</div>
@@ -375,9 +387,9 @@ function Dashboard({health}: {health: Health}) {
 
             {latestPrice ? (
               <div className="price-meta">
-                <span>{deployment?.assetDescription}</span>
-                <span className="dot-sep">round #{latestPrice.roundId.toString()}</span>
-                <span className="dot-sep">
+                <span>round {latestPrice.roundId.toString()}</span>
+                <span className="sep">/</span>
+                <span>
                   {new Date(latestPrice.updatedAt * 1000).toLocaleString(undefined, {
                     dateStyle: "medium",
                     timeStyle: "short",
@@ -386,7 +398,7 @@ function Dashboard({health}: {health: Health}) {
               </div>
             ) : (
               <div style={{marginTop: 12, maxWidth: "60ch"}}>
-                <Notice tone="warn">
+                <Notice tone="head">
                   {priceUnavailableReason}
                   <div className="faint" style={{marginTop: 6}}>
                     <code>latestPrice()</code> reverts rather than returning a stale or zero number.
@@ -395,9 +407,9 @@ function Dashboard({health}: {health: Health}) {
                 </Notice>
               </div>
             )}
-          </div>
+            </div>
 
-          <div className="hero-side">
+          <div className="price-controls">
             <div className="row" style={{gap: 8}}>
               <button type="button" className="btn primary" onClick={startRound} disabled={runBlocked}>
                 <Icon name={stream.running ? "spinner" : "play"} size={14} className={stream.running ? "spin" : undefined} />
@@ -446,6 +458,7 @@ function Dashboard({health}: {health: Health}) {
               </div>
             )}
           </div>
+          </div>
         </section>
 
         {/* ------------------------------------------------------ live round */}
@@ -454,20 +467,22 @@ function Dashboard({health}: {health: Health}) {
         )}
 
         {/* ------------------------------------------------------------ main */}
-        <div className="grid main" style={{marginTop: 16}}>
-          <section className="panel">
-            <div className="panel-head">
+        <div className="grid main">
+          <section className="block">
+            <div className="block-head">
               <h2>Price history</h2>
               <div className="spacer" />
-              <span className="faint tiny">{history.length} rounds on chain</span>
+              <span className="faint tiny">
+                {history.length} {history.length === 1 ? "round" : "rounds"} on chain
+              </span>
             </div>
-            <div className="panel-body">
+            <div className="block-body">
               {firstLoad ? <Skeleton w="100%" h={132} /> : <PriceHistory history={history} />}
             </div>
           </section>
 
-          <section className="panel">
-            <div className="panel-head">
+          <section className="block">
+            <div className="block-head">
               <h2>Round {round ? `#${round.roundId}` : ""}</h2>
               <div className="spacer" />
               <span
@@ -483,11 +498,11 @@ function Dashboard({health}: {health: Health}) {
                           : ""
                 }`}
               >
-                {roundLive && <span className="dot live" />}
+                {roundLive && <span className="cell" />}
                 {roundVoided ? "voided" : roundDisputed ? "disputed" : (round?.state ?? "none")}
               </span>
             </div>
-            <div className="panel-body">
+            <div className="block-body">
               {round ? (
                 <>
                   <div className="kv">
@@ -514,7 +529,7 @@ function Dashboard({health}: {health: Health}) {
                   )}
 
                   {round.capped && (
-                    <Notice tone="warn" icon="shield" style={{marginTop: 12}}>
+                    <Notice tone="head" icon="shield" style={{marginTop: 12}}>
                       <strong>Deviation cap engaged.</strong> The median moved further than{" "}
                       {(config!.maxDeviationBps / 100).toFixed(0)}% in one round, so the posted price
                       was clamped. Agents were still judged against the raw median — otherwise the
@@ -522,14 +537,14 @@ function Dashboard({health}: {health: Health}) {
                     </Notice>
                   )}
                   {roundDisputed && (
-                    <Notice tone="warn" icon="gavel" style={{marginTop: 12}}>
+                    <Notice tone="head" icon="gavel" style={{marginTop: 12}}>
                       <strong>Under dispute.</strong> A challenger has bonded against this price, so
                       it is not servable while the challenge is open. Consumers continue on the last
                       undisputed price.
                     </Notice>
                   )}
                   {roundVoided && (
-                    <Notice tone="neg" icon="gavel" style={{marginTop: 12}}>
+                    <Notice tone="alert" icon="gavel" style={{marginTop: 12}}>
                       <strong>Voided by dispute.</strong> Struck from the feed, never served, and
                       skipped when anchoring the deviation cap.
                     </Notice>
@@ -565,12 +580,12 @@ function Dashboard({health}: {health: Health}) {
         )}
 
         {/* ---------------------------------------------------------- swarm */}
-        <div className="section-head">
-          <h2>Agent swarm</h2>
-          <span className="hint">bond × reputation decides influence</span>
-        </div>
-        <section className="panel">
-          <div className="panel-body flush">
+        <section className="block">
+          <div className="block-head">
+            <h2>Agent swarm</h2>
+            <span className="faint tiny">bond × reputation decides influence</span>
+          </div>
+          <div className="block-body flush">
             <div className="table-scroll">
               <table>
                 <thead>
@@ -602,7 +617,7 @@ function Dashboard({health}: {health: Health}) {
                                 <span className="who">
                                   {a.agentId ?? "unknown"}
                                   {live?.rogue && (
-                                    <span className="badge neg" style={{marginLeft: 8}}>
+                                    <span className="badge alert" style={{marginLeft: 8}}>
                                       corrupted feed
                                     </span>
                                   )}
@@ -622,7 +637,7 @@ function Dashboard({health}: {health: Health}) {
                             </td>
                             <td>
                               <div className="row" style={{gap: 9, flexWrap: "nowrap"}}>
-                                <span className={`meter${repPct >= 90 ? " pos" : ""}`}>
+                                <span className={`meter${repPct >= 90 ? " good" : ""}`}>
                                   <i style={{transform: `scaleX(${Math.min(repPct, 100) / 100})`}} />
                                 </span>
                                 <span className="num faint tiny" style={{width: 44, textAlign: "right"}}>
@@ -636,9 +651,9 @@ function Dashboard({health}: {health: Health}) {
                             </td>
                             <td>
                               {a.active ? (
-                                <span className="badge pos">active</span>
+                                <span className="badge good">active</span>
                               ) : a.roundsSlashed > 0 ? (
-                                <span className="badge neg">ejected</span>
+                                <span className="badge alert">ejected</span>
                               ) : (
                                 <span className="badge">inactive</span>
                               )}
@@ -651,22 +666,19 @@ function Dashboard({health}: {health: Health}) {
             </div>
           </div>
         </section>
-        <p className="faint tiny" style={{marginTop: 9, maxWidth: "82ch"}}>
+        <p className="prose faint tiny" style={{padding: "var(--row-half) var(--row) 0"}}>
           Weight is linear in bond, so splitting a stake across identities is exactly weight-neutral —
           and every new identity restarts at ~1% reputation. Sybil splitting is strictly worse than
           staking once.
         </p>
 
         {/* ------------------------------------------------------ economics */}
-        <div className="section-head">
-          <h2>Economics &amp; downstream</h2>
-        </div>
         <div className="grid three">
-          <section className="panel">
-            <div className="panel-head">
+          <section className="block">
+            <div className="block-head">
               <h2>Bonded capital</h2>
             </div>
-            <div className="panel-body">
+            <div className="block-body">
               <div className="stat" style={{marginBottom: 12}}>
                 <div className="stat-value">
                   {totals ? fmtEther(totals.staked, 3) : "—"}{" "}
@@ -688,11 +700,11 @@ function Dashboard({health}: {health: Health}) {
             </div>
           </section>
 
-          <section className="panel">
-            <div className="panel-head">
+          <section className="block">
+            <div className="block-head">
               <h2>Safety parameters</h2>
             </div>
-            <div className="panel-body">
+            <div className="block-body">
               <div className="kv">
                 <span className="k">
                   <span className="term" title="Largest move the posted price may make in one round.">
@@ -724,12 +736,12 @@ function Dashboard({health}: {health: Health}) {
         </div>
 
         {/* ------------------------------------------------------- contracts */}
-        <div className="section-head">
-          <h2>Contracts</h2>
-          <span className="hint">every figure above is read from these</span>
-        </div>
-        <section className="panel">
-          <div className="panel-body">
+        <section className="block">
+          <div className="block-head">
+            <h2>Contracts</h2>
+            <span className="faint tiny">every figure above is read from these</span>
+          </div>
+          <div className="block-body">
             {deployment &&
               (
                 [
@@ -788,8 +800,8 @@ function LiveRound({
   }, [stream.log.length]);
 
   return (
-    <section className="panel raised" style={{marginTop: 16}}>
-      <div className="panel-head">
+    <section className="block" style={{marginTop: 16}}>
+      <div className="block-head">
         {/* "Live" belongs to a round that is actually running. Once it settles this is a
             record of what happened, and calling it live makes a reader distrust the rest
             of the page. */}
@@ -797,14 +809,14 @@ function LiveRound({
         {stream.roundId && <span className="badge">#{stream.roundId}</span>}
         <div className="spacer" />
         {stream.countdown != null && (
-          <span className="badge accent">
+          <span className="badge live">
             <Icon name="clock" size={12} />
             commit closes in {stream.countdown}s
           </span>
         )}
         {stream.running ? (
-          <span className="badge accent" title="A round is in progress">
-            <span className="dot live" />
+          <span className="badge live" title="A round is in progress">
+            <span className="cell" />
             running
           </span>
         ) : (
@@ -816,13 +828,13 @@ function LiveRound({
                 : "Lost the event stream; retrying with backoff"
             }
           >
-            <span className="dot" style={{color: stream.connected ? "var(--pos)" : "var(--warn)"}} />
+            <span className="cell" style={{color: stream.connected ? "var(--good)" : "var(--head)"}} />
             {stream.connected ? "connected" : "reconnecting"}
           </span>
         )}
       </div>
 
-      <div className="panel-body">
+      <div className="block-body">
         <div className="phases">
           {PHASE_ORDER.map((p, i) => {
             const state = activeIdx < 0 ? (stream.outcome ? "done" : "") : i < activeIdx ? "done" : i === activeIdx ? "active" : "";
@@ -832,7 +844,7 @@ function LiveRound({
                   <i style={state === "active" ? {transform: "scaleX(0.62)"} : undefined} />
                 </div>
                 <div className="label">
-                  {state === "active" && <span className="dot live" />}
+                  {state === "active" && <span className="cell" />}
                   {PHASE_LABEL[p as Phase]}
                 </div>
               </div>
@@ -843,7 +855,7 @@ function LiveRound({
         <div className="phases-summary">
           {stream.phase ? (
             <>
-              <span className="dot live" />
+              <span className="cell" />
               {PHASE_LABEL[stream.phase]}
               <span className="faint">
                 · step {activeIdx + 1} of {PHASE_ORDER.length}
@@ -856,7 +868,7 @@ function LiveRound({
 
         <div className="agent-live">
           {Object.entries(stream.agents).map(([id, a]) => (
-            <div key={id} className={`agent-chip${a.rogue ? " rogue" : ""}`}>
+            <div key={id} className={`agent-cell${a.rogue ? " rogue" : ""}${a.state === "committed" ? " is-sealed" : ""}`}>
               <div className="row" style={{gap: 7, flexWrap: "nowrap"}}>
                 <Icon
                   name={
@@ -872,17 +884,17 @@ function LiveRound({
                   className={a.state === "researching" ? "spin" : undefined}
                 />
                 <span className="who">{id}</span>
-                {a.rogue && <span className="badge neg">corrupted</span>}
+                {a.rogue && <span className="badge alert">corrupted</span>}
               </div>
               {/* Per share, because that is the unit the round settles in and the unit
                   every other figure on this page uses. The whole-asset valuation the model
                   actually produced is one hover away. */}
               <div
-                className="agent-chip-value num"
+                className="agent-cell-value num"
                 title={a.valuationUsd != null ? `${usdN(a.valuationUsd)} for the whole asset` : undefined}
               >
                 {a.state === "committed" ? (
-                  <span className="faint">sealed</span>
+                  <span>sealed</span>
                 ) : a.pricePerShareWei != null ? (
                   <>
                     {usdN(Number(a.pricePerShareWei) / 1e18)}
@@ -967,14 +979,13 @@ function Submissions({
 
   return (
     <>
-      <div className="section-head">
-        <h2>Submissions — round #{round.roundId.toString()}</h2>
-        <span className="hint">click a revealed row to audit the reasoning behind it</span>
-      </div>
-
-      <section className="panel">
+      <section className="block">
+        <div className="block-head">
+          <h2>Submissions · round {round.roundId.toString()}</h2>
+          <span className="faint tiny">click a revealed row to audit the reasoning behind it</span>
+        </div>
         {revealed.length > 0 && (
-          <div className="panel-body" style={{paddingBottom: 4}}>
+          <div className="block-body" style={{paddingBottom: 4}}>
             <Distribution
               submissions={revealed}
               median={round.state === "Finalized" ? round.rawMedian : undefined}
@@ -1003,7 +1014,7 @@ function Submissions({
           </div>
         )}
 
-        <div className="panel-body flush">
+        <div className="block-body flush">
           <div className="table-scroll">
             <table>
               <thead>
@@ -1151,7 +1162,7 @@ function SubmissionRow({
       <td className="right num faint">{fmtEther(s.weight, 4)}</td>
       <td className="right num">
         {s.revealed ? (
-          <span style={{color: s.deviationBps > outlierThresholdBps ? "var(--neg)" : undefined}}>
+          <span style={{color: s.deviationBps > outlierThresholdBps ? "var(--alert)" : undefined}}>
             {(s.deviationBps / 100).toFixed(1)}%
           </span>
         ) : (
@@ -1162,9 +1173,9 @@ function SubmissionRow({
         {!s.revealed ? (
           <span className="badge">committed</span>
         ) : s.slashed ? (
-          <span className="badge neg">slashed</span>
+          <span className="badge alert">slashed</span>
         ) : (
-          <span className="badge pos">accurate</span>
+          <span className="badge good">accurate</span>
         )}
       </td>
     </tr>
@@ -1196,8 +1207,8 @@ function VaultPanel({
   }, [vault, latestPrice]);
 
   return (
-    <section className="panel">
-      <div className="panel-head">
+    <section className="block">
+      <div className="block-head">
         <h2>Lending market</h2>
         <div className="spacer" />
         {health && (
@@ -1206,7 +1217,7 @@ function VaultPanel({
           </span>
         )}
       </div>
-      <div className="panel-body">
+      <div className="block-body">
         <p className="faint tiny" style={{marginTop: 0}}>
           A real vault on chain consuming this feed to value collateral.
         </p>
@@ -1216,14 +1227,14 @@ function VaultPanel({
               <span className="stat-label">Current LTV</span>
               <span className="num">{(health.ltvBps / 100).toFixed(1)}%</span>
             </div>
-            <span className={`meter${health.pctOfThreshold > 85 ? "" : " pos"}`}>
+            <span className={`meter${health.pctOfThreshold > 85 ? "" : " good"}`}>
               <i
                 style={{
                   transform: `scaleX(${Math.min(health.pctOfThreshold, 100) / 100})`,
                   background: health.liquidatable
-                    ? "var(--neg)"
+                    ? "var(--alert)"
                     : health.pctOfThreshold > 85
-                      ? "var(--warn)"
+                      ? "var(--head)"
                       : undefined,
                 }}
               />

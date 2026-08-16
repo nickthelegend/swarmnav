@@ -83,8 +83,8 @@ That's #1 and it needs a human decision, because it spends real BOT.
 
 | # | Idea | Status |
 |---|---|---|
-| 51 | Staggered entrance for table rows | **BUILT** — 45ms cascade |
-| 52 | Pulsing live indicator during an active round | **BUILT** |
+| 51 | Staggered entrance for table rows | **BUILT** — 45ms cascade, opacity only |
+| 52 | Pulsing live indicator during an active round | **DELIBERATELY REMOVED** — built, then cut. A pulsing dot is the most worn-out realtime tell there is; DESIGN.md assigns cyan to mean live, so the state is carried by colour and a solid cell |
 | 53 | Progress that tracks real inference completion, not a fake timer | **BUILT** — every phase transition is a server event |
 | 54 | Median marker on a distribution strip of the submissions | **BUILT** |
 | 55 | Deviation bars showing distance from consensus | **PARTIAL** — the distribution strip shows position; the table shows a number, not a bar |
@@ -93,9 +93,9 @@ That's #1 and it needs a human decision, because it spends real BOT.
 | 58 | Focus trap in the drawer | **BUILT** — plus focus restore and scroll lock |
 | 59 | Hash "verified" checkmark draw-on animation | **PARTIAL** — verified badge with icon, no draw-on |
 | 60 | Monospace tabular alignment across every table | **BUILT** — `tabular-nums` + `zero` on all figures |
-| 61 | Dark/light theme toggle | **NOT BUILT** — dark-only is a deliberate instrument aesthetic |
+| 61 | Dark/light theme toggle | **NOT BUILT** — dark-only is committed in DESIGN.md, chosen from the use scene |
 | 62 | Custom favicon + OG image | **PARTIAL** — SVG favicon and OG meta tags; no rendered OG image (no SVG→PNG converter on this machine) |
-| 63 | Loading shimmer on the price | **BUILT** |
+| 63 | Loading shimmer on the price | **BUILT, changed** — the sweeping gradient became a flat two-tone pulse; the committed world has no gradients |
 | 64 | Animated SVG path draw for the price series | **BUILT** |
 | 65 | Confetti on a successful round | **NOT BUILT** — undermines a finance tool's credibility |
 | 66 | Sound effects | **NOT BUILT** — bad in a judging room |
@@ -112,7 +112,7 @@ That's #1 and it needs a human decision, because it spends real BOT.
 | 72 | Graceful degradation when a read fails | **BUILT** — `Promise.allSettled` per group; a failed vault read hides one panel rather than the page |
 | 73 | Request timeout on every external fetch | **PARTIAL** — the Treasury fetch has a 30s `AbortSignal.timeout`; browser fetches rely on the default |
 | 74 | Structured logging in the agent runner | **NOT BUILT** — human-readable console output |
-| 75 | DB migration/versioning | **NOT BUILT** — `CREATE TABLE IF NOT EXISTS` only; no version column |
+| 75 | DB migration/versioning | **BUILT** — `PRAGMA user_version` with ordered migrations; schema 1 rebuilt the tables to namespace rounds by deployment |
 | 76 | Concurrent-round guard | **BUILT** — on chain, and single-flight in `roundRunner` |
 | 77 | Partial-reveal recovery documented + tested | **BUILT** — quorum tests cover it |
 | 78 | API rate limiting | **NOT BUILT** — local operator tool |
@@ -148,7 +148,11 @@ That's #1 and it needs a human decision, because it spends real BOT.
 
 ## Count
 
-**Built: 33.  Partial: 18.  Not built: 48.  Blocked on you: 1.**
+**Built: 34.  Partial: 18.  Not built: 47.  Blocked on you: 1.**
+
+Since this table was last audited the project also gained a $SWARM bond economy with a
+BOT-backed redeemer, a keeper daemon that maintains the price unattended, and a committed
+visual world recorded in DESIGN.md — none of which were on the original hundred.
 
 The build order was strictly top-down by rank, so what is finished is what mattered most:
 the whole of Tier 1 except the four items that need infrastructure this project doesn't
