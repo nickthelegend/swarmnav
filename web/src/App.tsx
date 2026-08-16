@@ -11,6 +11,7 @@ import {ProvenanceDrawer} from "./components/ProvenanceDrawer";
 import {Icon} from "./components/Icon";
 import {Keeper} from "./components/Keeper";
 import {HelpOverlay} from "./components/HelpOverlay";
+import {AgentDrawer, Sparkline, type AgentRecord} from "./components/AgentDrawer";
 import {AnimatedNumber, Copy, Hash, Skeleton, Toasts, useFlash, type Toast} from "./components/primitives";
 
 const usd = (wei: bigint, dp = 0) =>
@@ -152,6 +153,8 @@ function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () =
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [provenance, setProvenance] = useState<string | null>(null);
   const [showHelp, setShowHelp] = useState(false);
+  const [agentDrawer, setAgentDrawer] = useState<string | null>(null);
+  const [agentTrends, setAgentTrends] = useState<Record<string, number[]>>({});
   const toastSeq = useRef(0);
 
   const {deployment, agents, round, history, latestPrice, priceUnavailableReason, config, totals, bond, vault} =
@@ -201,6 +204,41 @@ function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () =
     pushToast({kind: "alert", title: "Could not start the round", detail: stream.startError});
     stream.clearStartError();
   }, [stream.startError, stream, pushToast]);
+
+  // Recent deviation per agent, for the sparklines. Fetched once and after each settled
+  // round rather than on the 6s poll — the history only changes when a round does.
+  useEffect(() => {
+    if (agents.length === 0) return;
+    const base = import.meta.env.VITE_API_URL ?? "http://localhost:8787";
+    let live = true;
+    void Promise.all(
+      agents
+        .map((a) => a.agentId)
+        .filter((id): id is string => !!id)
+        .map((id) =>
+          fetch(`${base}/api/agent?id=${encodeURIComponent(id)}`)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d: AgentRecord | null) => [id, d] as const)
+            .catch(() => [id, null] as const),
+        ),
+    ).then((entries) => {
+      if (!live) return;
+      const next: Record<string, number[]> = {};
+      for (const [id, d] of entries) {
+        if (!d) continue;
+        next[id] = d.history
+          .filter((h) => h.deviationBps != null)
+          .slice(-12)
+          .map((h) => h.deviationBps as number);
+      }
+      setAgentTrends(next);
+    });
+    return () => {
+      live = false;
+    };
+    // Re-fetch when the agent set changes or a round settles.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agents.length, outcome]);
 
   const loadError = swarm.error;
   const firstLoad = swarm.loading && !deployment;
@@ -372,6 +410,9 @@ function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () =
 
   return (
     <>
+      <a className="skip" href="#main">
+        Skip to the consensus price
+      </a>
       <header className="topbar">
         <div className="inner">
           <Brand />
@@ -415,7 +456,7 @@ function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () =
         </div>
       </header>
 
-      <main className="shell">
+      <main className="shell" id="main">
         {loadError && (
           <Notice tone="alert" style={{marginBottom: 16}}>
             <strong>Could not read chain state.</strong>
@@ -661,7 +702,7 @@ function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () =
         <section className="block">
           <div className="block-head">
             <h2>Agent swarm</h2>
-            <span className="faint tiny">bond × reputation decides influence</span>
+                <span className="faint tiny">click an agent for its full record</span>
           </div>
           <div className="block-body flush">
             <div className="table-scroll">
@@ -673,6 +714,7 @@ function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () =
                     <th>Reputation</th>
                     <th className="right">Weight</th>
                     <th className="right">Accuracy</th>
+                    <th>Trend</th>
                     <th>Status</th>
                   </tr>
                 </thead>
@@ -680,7 +722,7 @@ function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () =
                   {firstLoad
                     ? [0, 1, 2, 3].map((i) => (
                         <tr key={i}>
-                          <td colSpan={6}>
+                          <td colSpan={7}>
                             <Skeleton w="100%" h={18} />
                           </td>
                         </tr>
@@ -694,7 +736,20 @@ function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () =
                             className="enter"
                             style={{animationDelay: `${i * 45}ms`}}
                             data-deeplink={a.agentId ?? a.address}
-                            tabIndex={-1}
+                            tabIndex={a.agentId ? 0 : -1}
+                            role={a.agentId ? "button" : undefined}
+                            aria-label={a.agentId ? `Open the full record for ${a.agentId}` : undefined}
+                            onClick={a.agentId ? () => setAgentDrawer(a.agentId!) : undefined}
+                            onKeyDown={
+                              a.agentId
+                                ? (e) => {
+                                    if (e.key === "Enter" || e.key === " ") {
+                                      e.preventDefault();
+                                      setAgentDrawer(a.agentId!);
+                                    }
+                                  }
+                                : undefined
+                            }
                           >
                             <td>
                               <div className="cell-stack">
@@ -741,6 +796,12 @@ function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () =
                             <td className="right num">{fmtEther(a.weight, 4)}</td>
                             <td className="right num">
                               {a.roundsAccurate}/{a.roundsSeen}
+                            </td>
+                            <td>
+                              <Sparkline
+                                points={agentTrends[a.agentId ?? ""] ?? []}
+                                outlierBps={config?.outlierThresholdBps ?? 2000}
+                              />
                             </td>
                             <td>
                               {a.active ? (
@@ -937,6 +998,18 @@ function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () =
       </main>
 
       {showHelp && <HelpOverlay onClose={() => setShowHelp(false)} />}
+      {agentDrawer && (
+        <AgentDrawer
+          agentId={agentDrawer}
+          outlierBps={config?.outlierThresholdBps ?? 2000}
+          chainId={chainId}
+          onClose={() => setAgentDrawer(null)}
+          onAudit={(h) => {
+            setAgentDrawer(null);
+            setProvenance(h);
+          }}
+        />
+      )}
       {provenance && (
         <ProvenanceDrawer sourceHash={provenance} chainId={chainId} onClose={() => setProvenance(null)} />
       )}
@@ -1094,7 +1167,7 @@ function LiveRound({
         </div>
       </div>
 
-      <div className="log" ref={logRef}>
+      <div className="log" ref={logRef} role="log" aria-live="polite" aria-label="Round progress">
         {stream.log.length === 0 ? (
           <div className="line">
             <span className="m faint">waiting for the round to start…</span>

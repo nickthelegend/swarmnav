@@ -25,7 +25,7 @@ import {
 } from "./config.ts";
 import {RoundAlreadyRunning, activeRun, lastRun, startRound, subscribe} from "./roundRunner.ts";
 import {keeperState, startKeeper} from "./keeper.ts";
-import {allSubmissions, recentRounds, submissionByHash, submissionsForRound} from "./db.ts";
+import {allSubmissions, integrity, recentRounds, submissionByHash, submissionsForRound} from "./db.ts";
 import {COMPARABLE_SALES, PROPERTY, SHARES_OUTSTANDING} from "./data/property.ts";
 import {METHODOLOGIES} from "./methodologies.ts";
 import {availableTransports} from "./llm.ts";
@@ -44,6 +44,10 @@ const routes: Record<string, (url: URL) => unknown | Promise<unknown>> = {
       inferenceTransports: await availableTransports(),
       canRunRounds: (await availableTransports()).length > 0 && isDeployed(),
       keeper: keeperState(),
+      // What the provenance store actually holds, so a reader can tell an empty
+      // database from a broken one without opening it.
+      database: integrity(),
+      uptimeSeconds: Math.round(process.uptime()),
       round: run
         ? {runId: run.runId, status: run.status, startedAt: run.startedAt, rogueAgents: run.rogueAgents}
         : null,
@@ -60,6 +64,61 @@ const routes: Record<string, (url: URL) => unknown | Promise<unknown>> = {
 
   /** Whether the price is maintaining itself, and when the next round is due. */
   "/api/keeper": () => keeperState(),
+
+  /**
+   * One agent's record: every submission it has made, in order.
+   *
+   * The swarm table shows where an agent stands now. This is how it got there — which is
+   * the question a reader asks the moment they see one agent at 12% influence and three
+   * at 50%.
+   */
+  "/api/agent": (url) => {
+    const id = url.searchParams.get("id");
+    if (!id) throw new HttpError(400, "missing ?id=");
+    if (!AGENT_IDS.includes(id as AgentId)) {
+      throw new HttpError(404, `unknown agent "${id}". known: ${AGENT_IDS.join(", ")}`);
+    }
+
+    const d = loadDeployment();
+    const all = allSubmissions(CHAIN_ID, d.consensusRound, 500).filter((s2) => s2.agentId === id);
+    const rounds = recentRounds(CHAIN_ID, d.consensusRound, 200);
+    const byRound = new Map(rounds.map((r) => [Number(r.roundId), r]));
+
+    // Deviation is computed against the round's own raw median, which is what the
+    // contract judged the agent against — not against the posted price, which may have
+    // been clamped by the deviation cap.
+    const history = all
+      .map((s2) => {
+        const round = byRound.get(Number(s2.roundId));
+        const median = round?.rawMedianWei ? BigInt(round.rawMedianWei) : null;
+        const price = BigInt(s2.priceWei);
+        const deviationBps =
+          median && median > 0n
+            ? Number(((price > median ? price - median : median - price) * 10_000n) / median)
+            : null;
+        return {
+          roundId: Number(s2.roundId),
+          priceWei: s2.priceWei,
+          priceUsd: s2.priceUsd,
+          medianWei: round?.rawMedianWei ?? null,
+          deviationBps,
+          sourceHash: s2.sourceHash,
+          revealTx: s2.revealTx,
+          createdAt: s2.createdAt,
+        };
+      })
+      .sort((a, b) => a.roundId - b.roundId);
+
+    return {
+      agentId: id,
+      address: agentAddress(id as AgentId),
+      methodology: METHODOLOGIES[id as AgentId].name,
+      discipline: METHODOLOGIES[id as AgentId].discipline,
+      metadataURI: METHODOLOGIES[id as AgentId].metadataURI,
+      submissions: history.length,
+      history,
+    };
+  },
 
   /** Full transcript of the most recent run, for a client that arrives late. */
   "/api/round/status": () => {
@@ -544,9 +603,21 @@ function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, {"content-type": "application/json"}).end(JSON.stringify(body, bigintSafe));
 }
 
+// A corrupt provenance file should surface when the operator starts the service, not
+// when someone clicks a row and the drawer comes back empty.
+const dbState = integrity();
+if (!dbState.ok) {
+  console.error(`\nprovenance database FAILED its integrity check: ${dbState.message}`);
+  console.error(`Restore from a backup (node src/cli.ts backup writes one) before serving.\n`);
+  process.exit(1);
+}
+
 server.listen(API_PORT, () => {
   console.log(`SwarmNAV API on http://localhost:${API_PORT}`);
   console.log(`  chain ${CHAIN_ID} (${network().name})`);
+  console.log(
+    `  provenance ok — ${dbState.submissions} submissions, ${dbState.rounds} rounds, schema v${dbState.schemaVersion}`,
+  );
   for (const route of Object.keys(routes)) console.log(`  GET  ${route}`);
   console.log(`  POST /api/round/run`);
   console.log(`  POST /api/keeper/start   {intervalSeconds, rogueAgents}`);

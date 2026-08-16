@@ -10,8 +10,8 @@
  * restarts, with no external database to stand up.
  */
 import {DatabaseSync} from "node:sqlite";
-import {mkdirSync} from "node:fs";
-import {dirname} from "node:path";
+import {mkdirSync, statSync} from "node:fs";
+import {dirname, join} from "node:path";
 import {DB_PATH} from "./config.ts";
 
 export interface SubmissionRecord {
@@ -275,4 +275,51 @@ export function allSubmissions(
        ORDER BY roundId DESC, agentId LIMIT ?`,
     )
     .all(chainId, consensusRound, limit) as unknown as SubmissionRecord[];
+}
+
+
+/**
+ * Copies the provenance database to a timestamped file.
+ *
+ * SQLite's own backup API is used rather than `cp`, because the database runs in WAL mode
+ * and a file copy taken mid-write produces a backup that looks fine and restores a
+ * corrupt page. This is the store that makes an AI valuation auditable; a backup that
+ * silently is not one would be worse than having none.
+ */
+export function backup(destination?: string): {path: string; bytes: number} {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const path = destination ?? join(dirname(DB_PATH), `swarmnav-backup-${stamp}.db`);
+  database().exec(`VACUUM INTO '${path.replace(/'/g, "''")}'`);
+  return {path, bytes: statSync(path).size};
+}
+
+/**
+ * Asks SQLite to verify its own pages, and reports what the store actually holds.
+ *
+ * Run on boot: a corrupt provenance file should be discovered when the operator starts
+ * the service, not when a judge clicks a row and the drawer returns nothing.
+ */
+export function integrity(): {
+  ok: boolean;
+  message: string;
+  submissions: number;
+  rounds: number;
+  deployments: number;
+  bytes: number;
+  schemaVersion: number;
+} {
+  const db = database();
+  const [{integrity_check: message}] = db.prepare("PRAGMA integrity_check").all() as {
+    integrity_check: string;
+  }[];
+  const one = (sql: string) => (db.prepare(sql).all()[0] as Record<string, number>);
+  return {
+    ok: message === "ok",
+    message,
+    submissions: one("SELECT COUNT(*) n FROM submissions").n,
+    rounds: one("SELECT COUNT(*) n FROM rounds").n,
+    deployments: one("SELECT COUNT(DISTINCT consensusRound) n FROM submissions").n,
+    bytes: statSync(DB_PATH).size,
+    schemaVersion: one("PRAGMA user_version").user_version,
+  };
 }

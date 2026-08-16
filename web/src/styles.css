@@ -1626,3 +1626,139 @@ kbd {
 .deeplink-target > td:first-child {
   box-shadow: inset 2px 0 0 var(--live);
 }
+
+/* ============================================================ sparkline */
+
+/*
+ * Distance from consensus over recent rounds, sized to sit inside a table row. The
+ * threshold line is the point at which the bond starts being slashed, so a line riding
+ * above it is an agent in trouble — that is the whole information content.
+ */
+.spark {
+  display: block;
+  overflow: visible;
+}
+.spark-threshold {
+  stroke: var(--rule-bright);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+.spark-line {
+  fill: none;
+  stroke: var(--good);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.spark-line.out {
+  stroke: var(--alert);
+}
+
+/* ============================================================ skip link */
+
+/*
+ * Off-screen until focused. The tables here run long, and a keyboard reader should not
+ * have to traverse the header to reach the figure the page exists to show.
+ */
+.skip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 60;
+  transform: translateY(-120%);
+  background: var(--live);
+  color: var(--ground);
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  padding: var(--row-half) var(--row);
+  transition: transform var(--dur) var(--ease);
+}
+.skip:focus {
+  transform: translateY(0);
+  text-decoration: none;
+  color: var(--ground);
+}
+
+/* ============================================================ print */
+
+/*
+ * The dashboard as a one-page record. A judge who wants to take the numbers away should
+ * get the numbers, not a screenshot of a dark UI that empties four cartridges.
+ */
+@media print {
+  :root {
+    --ground: #fff;
+    --ground-2: #fff;
+    --ground-3: #f4f4f5;
+    --ink: #000;
+    --ink-2: #333;
+    --ink-3: #555;
+    --rule: #ccc;
+    --rule-bright: #888;
+    --edge: #888;
+    --live: #005f6b;
+    --live-dim: #005f6b;
+    --head: #7a5200;
+    --good: #0a6b3d;
+    --alert: #a4001a;
+    --sealed: #5c2d78;
+    --live-field: transparent;
+    --good-field: transparent;
+    --alert-field: transparent;
+    --head-field: transparent;
+    --sealed-field: transparent;
+    --fs-display: 2.25rem;
+  }
+
+  /* Controls, streams and scaffolding do not belong on paper. */
+  .topbar,
+  .price-controls,
+  .toasts,
+  .skip,
+  .scrim,
+  .drawer,
+  .help,
+  .log,
+  .agent-live,
+  .phases,
+  .phases-summary,
+  .btn,
+  .copy {
+    display: none !important;
+  }
+
+  body {
+    background: #fff;
+    color: #000;
+  }
+  .shell {
+    max-width: none;
+    padding: 0;
+  }
+  .block {
+    break-inside: avoid;
+    border-bottom: 1px solid #ccc;
+  }
+  .block-head {
+    background: #f4f4f5;
+    border-bottom: 1px solid #888;
+  }
+  a {
+    color: #000;
+    text-decoration: underline;
+  }
+  /* A printed link is useless without its destination. */
+  .kv a[href^="http"]::after {
+    content: " (" attr(href) ")";
+    font-size: 9px;
+    color: #555;
+  }
+  tbody td,
+  thead th {
+    height: auto;
+    padding: 6px 8px;
+  }
+}

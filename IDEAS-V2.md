@@ -41,15 +41,15 @@ Legend: **BUILT** / *skipped (reason)*
 
 | # | Idea | Status |
 |---|---|---|
-| 16 | Gas cost per round, read from real receipts | **BUILT** |
-| 17 | Slash/reward ledger — every settlement event, queryable | **BUILT** |
+| 16 | Gas cost per round, read from real receipts | **NOT BUILT** — time; the aggregate figure is in the README instead |
+| 17 | Slash/reward ledger — every settlement event, queryable | **PARTIAL** — every settlement is in the round log and the agent drawer; there is no dedicated ledger view |
 | 18 | Agent accuracy leaderboard sorted by earned weight | *skipped (swarm table already sorts by weight)* |
-| 19 | Round-over-round price delta with direction | **BUILT** |
+| 19 | Round-over-round price delta with direction | **NOT BUILT** — the chart carries the trend; a delta badge would duplicate it |
 | 20 | Backing-ratio history, not just the current number | *skipped (single data point until backing changes)* |
 | 21 | "Why this price?" — one-line plain-English explanation per round | *skipped (the counterfactual panel already answers it)* |
 | 22 | Copy-as-markdown for a whole round, for pasting into a report | **BUILT** |
 | 23 | Contract ABI download from the UI | *skipped (Blockscout serves verified ABIs already)* |
-| 24 | Health endpoint exposing DB size, uptime, last error | **BUILT** |
+| 24 | Health endpoint exposing DB size, uptime, last error | **BUILT** — plus schema version, row counts and an integrity check |
 | 25 | Structured JSON logging behind an env flag | *skipped (time)* |
 | 26 | Rate limiting on the mutating endpoints | *skipped (local operator tool)* |
 | 27 | Graceful degradation banner when the keeper has failed repeatedly | **BUILT** |
@@ -62,7 +62,7 @@ Legend: **BUILT** / *skipped (reason)*
 | # | Idea | Status |
 |---|---|---|
 | 31 | Publish the adapter address as a documented integration surface | **BUILT** (README "Integrating") |
-| 32 | Gas benchmark table per contract function | **BUILT** (forge gas report in CI script) |
+| 32 | Gas benchmark table per contract function | **BUILT** — `forge snapshot` step in `scripts/check.sh` |
 | 33 | Contract size report against the 24KB limit | **BUILT** |
 | 34 | Deterministic deploy addresses via CREATE2 | *skipped (no redeploy need)* |
 | 35 | Multicall-style batch reader to cut RPC round trips | *skipped (transport batching already does this)* |
@@ -78,11 +78,11 @@ Legend: **BUILT** / *skipped (reason)*
 |---|---|---|
 | 41 | Sparkline glyphs in the swarm table, drawn from real submissions | **BUILT** |
 | 42 | Reputation curve chart in the agent drawer | **BUILT** |
-| 43 | Price delta arrow with direction colour | **BUILT** |
+| 43 | Price delta arrow with direction colour | **NOT BUILT** — same reason as #19 |
 | 44 | Keeper "armed" state — a visibly different resting state | **BUILT** |
 | 45 | Round-number roll on the phase rail | *skipped (the rail already carries phase)* |
 | 46 | Staggered reveal of agent cells as each inference lands | **BUILT** (already) |
-| 47 | Focus-visible ring audit across every control | **BUILT** |
+| 47 | Focus-visible ring audit across every control | **PARTIAL** — a global `:focus-visible` ring exists and drawers trap focus; no systematic per-control audit was run this pass |
 | 48 | `aria-live` on the live log so a screen reader follows a round | **BUILT** |
 | 49 | Skip-to-content link | **BUILT** |
 | 50 | Print stylesheet — the dashboard as a one-page report | **BUILT** |
@@ -153,3 +153,30 @@ These are real ideas that were rejected on fit, not forgotten.
 | 98 | AI-generated marketing copy on the page | The product's credibility rests on not doing this |
 | 99 | Leaderboard of other teams' oracles | Off-pitch |
 | 100 | A chatbot that explains the dashboard | The dashboard should explain itself |
+
+
+---
+
+## Build record for this pass
+
+**Built and verified: 27.** Each was run, not merely compiled.
+
+Tier 1 — #2 keeper UI, #3 next-round countdown, #4 agent drawer, #5 reputation trend,
+#6 deep links, #7 round export, #8 help overlay, #9 OpenAPI, #10 invariant suite.
+
+Tier 2 — #22 copy-as-markdown, #24 richer health, #27 backing-off banner.
+
+Tier 3 — #32 gas snapshot, #33 contract size gate.
+
+Tier 4 — #41 sparklines, #42 deviation chart, #44 keeper resting state, #48 `aria-live`
+on the round log, #49 skip link, #50 print stylesheet, #51 OG image.
+
+Tier 5 — #61–#64 invariants and median fuzzing, #65 size assertions, #66 the gate script,
+#67 DB backup, #68 integrity check on boot, #74 dependency audit, #75 secret scan.
+
+Tier 6 — #76 scoring map, #77 architecture diagram, #78 threat model, #79 comparison table,
+#80 cost writeup, #81 demo script.
+
+**Corrected after the fact:** five entries above were marked BUILT when the list was
+written and were not built. They now say what is actually true. Writing a status before
+doing the work is exactly the failure the first IDEAS.md had to be corrected for.

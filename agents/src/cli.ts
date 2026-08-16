@@ -33,7 +33,7 @@ import {ensureRegistered} from "./agent.ts";
 import {METHODOLOGIES} from "./methodologies.ts";
 import {availableTransports} from "./llm.ts";
 import {SHARES_OUTSTANDING} from "./data/property.ts";
-import {submissionByHash} from "./db.ts";
+import {backup, integrity, submissionByHash} from "./db.ts";
 
 const [, , command, ...args] = process.argv;
 const sym = () => network().symbol;
@@ -53,6 +53,10 @@ async function main() {
       return keeper();
     case "mint":
       return mint(args[0]);
+    case "backup":
+      return runBackup(args[0]);
+    case "check":
+      return runIntegrity();
     case "verify":
       return verify(args[0]);
     case "lending":
@@ -68,6 +72,8 @@ async function main() {
           "  round [--rogue a,b]    run one full valuation round",
           "  keeper [--every N]     run rounds forever (N seconds between rounds)",
           "  mint [amount]          issue $SWARM bonds to every agent",
+          "  backup [path]          safe copy of the provenance database",
+          "  check                  verify the database and report what it holds",
           "  verify <sourceHash>    recompute an agent's provenance hash",
           "  lending                exercise the lending market against the feed",
           "",
@@ -469,4 +475,30 @@ async function mint(amountArg?: string) {
   if (backing < 10_000n) {
     console.log(`  fund ${d.swarmRedeemer} with ${sym()} to deepen the floor.`);
   }
+}
+
+
+/**
+ * A safe copy of the provenance store.
+ *
+ * The chain holds every price; it does not hold the reasoning behind them. That lives
+ * here and nowhere else, so it is the one piece of state genuinely worth backing up.
+ */
+async function runBackup(path?: string) {
+  const {path: written, bytes} = backup(path);
+  console.log(`\nprovenance backed up`);
+  console.log(`  ${written}`);
+  console.log(`  ${(bytes / 1024).toFixed(0)} KB`);
+}
+
+async function runIntegrity() {
+  const r = integrity();
+  console.log(`\nprovenance database`);
+  console.log(`  integrity     ${r.ok ? "ok" : r.message}`);
+  console.log(`  schema        v${r.schemaVersion}`);
+  console.log(`  submissions   ${r.submissions}`);
+  console.log(`  rounds        ${r.rounds}`);
+  console.log(`  deployments   ${r.deployments}`);
+  console.log(`  size          ${(r.bytes / 1024).toFixed(0)} KB`);
+  if (!r.ok) process.exit(1);
 }

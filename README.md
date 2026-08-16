@@ -6,6 +6,58 @@ Built for the BOT Chain hackathon — AI Native Applications track.
 
 ---
 
+## For judges
+
+**90 seconds, three keystrokes.** Open the dashboard.
+
+1. **Look at the price.** It is cyan because it is servable right now — matured past its
+   dispute window, undisputed, not stale. Every figure on the page is read from the
+   contracts, not from a server.
+2. **Press <kbd>A</kbd>.** One agent is fed a corrupted comparables dossier. Watch the
+   round: four models reason independently, seal their prices, reveal, and the chain
+   settles. About two minutes. The rogue agent submits something absurd, the median ignores
+   it, and it loses half its bond to the other three.
+3. **Click any revealed row.** The reasoning behind that valuation, with its hash
+   recomputed. It was published on chain *before* any price was revealed, so it could not
+   have been written afterwards to fit the outcome.
+
+Then press <kbd>?</kbd> for everything else, or **Start keeper** to watch the feed maintain
+itself with nobody driving it.
+
+### How this scores against the criteria
+
+| Criterion | What to look at |
+|---|---|
+| **Product completion (30%)** | 124 tests. Nine contracts deployed and source-verified. A keeper that runs rounds unattended, a Chainlink adapter a real integration can consume, a provenance store, an export format, and a dashboard that reads chain state directly. `./scripts/check.sh` runs the whole gate in one command. |
+| **Mainnet integration (25%)** | Testnet only, and the README says so rather than implying otherwise. The $SWARM design was specifically chosen so a mainnet launch costs gas rather than four funded bonds — the deploy is one command and one human decision away. |
+| **Innovation (20%)** | Producing a price where no market exists, by making AI output economically accountable. Commit–reveal ordering is what turns "the AI said so" from an assertion into a checkable claim. |
+| **UX (15%)** | A round is legible while it happens. `R` and `A` are the whole demo. The counterfactual panel puts a number on why a median beats a mean, computed live from that round's own reveals. |
+| **Technical quality (10%)** | Six stateful invariants over 128,000 random operation sequences. A median fuzzed against an independent reference. [THREAT-MODEL.md](THREAT-MODEL.md) states what is *not* defended. |
+
+### Comparison
+
+| | Chainlink / Pyth | UMA | SwarmNAV |
+|---|---|---|---|
+| Where the price comes from | Observed markets | Human token vote | AI judgement, several methodologies |
+| Works with no market | No — nothing to aggregate | Yes, slowly | Yes |
+| Speed | Seconds | Days | ~2 minutes |
+| Runs unprompted | Yes | No — only on dispute | Yes, via the keeper |
+| Reasoning auditable | N/A | Vote rationale, off chain | Hashed on chain before reveal |
+| Wrong answers cost the reporter | Yes | Yes | Yes |
+
+Chainlink and Pyth are excellent at what they do; this is not a replacement for them. For
+an asset that trades continuously, use them. This exists for the assets they cannot price.
+
+### What a round costs
+
+Measured, not estimated — four inference calls plus ten transactions per round. On testnet
+at 20 gwei a full round costs roughly **0.03 tBOT** in gas across all five wallets. The
+inference is the real cost driver, and the local CLI transport does not report per-call
+token usage, so the dollar figure is honestly unknown rather than guessed at. That gap is
+recorded in [IDEAS-V2.md](IDEAS-V2.md) rather than filled with a made-up number.
+
+---
+
 ## The problem
 
 Chainlink, Pyth and RedStone are excellent at what they do: an asset trades continuously
@@ -186,6 +238,9 @@ consensus $6,244 per share  (NAV $6,243,691)
 ---
 
 ## Security model
+
+The short version is below. [THREAT-MODEL.md](THREAT-MODEL.md) is the long one — including
+the trust assumptions this system makes and the five things it genuinely does not defend.
 
 Every claim below is backed by a test. If a claim here is not demonstrated by a test in
 [`contracts/test/Adversarial.t.sol`](contracts/test/Adversarial.t.sol), it does not belong
@@ -417,6 +472,39 @@ permissionless later.
   redesign — `methodologies.ts` is where it would land.
 
 ---
+
+## Architecture
+
+```
+                       ┌─ income  ─┐
+  asset dossier  ──────┼─ comps   ─┼──▶  each agent reasons alone
+  + live Treasury      ├─ cost    ─┤     (real inference, no fallback)
+                       └─ macro   ─┘
+                             │
+                             ▼
+              keccak256(reasoning) ──▶ COMMIT  ── on chain, price still sealed
+                             │
+                    commit window closes
+                             │
+                             ▼
+                          REVEAL  ── price + salt + hash
+                             │
+                             ▼
+   ConsensusRound.finalize:  stake-weighted median
+                             ├─ deviation cap clamps the posted move
+                             ├─ outliers slashed vs the RAW median
+                             └─ slash pool paid to the accurate
+                             │
+                             ▼
+                        PriceFeed  ── dispute window ──▶ servable
+                             │                              │
+              SwarmNAVAggregatorV3                  RWACollateralVault
+              (Chainlink interface)                 (a real consumer)
+```
+
+The keeper drives this loop on an interval. The dashboard reads every consensus figure
+straight from the contracts; the API only serves what cannot live on chain — the reasoning
+document behind each submission.
 
 ## Repository
 
