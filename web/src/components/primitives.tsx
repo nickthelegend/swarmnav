@@ -41,21 +41,49 @@ export function AnimatedNumber({
     const from = fromRef.current;
     if (from === value) return;
 
-    if (reducedMotion()) {
+    // Land on the truth immediately whenever the animation cannot be trusted to run.
+    //
+    // requestAnimationFrame is throttled to a stop in a background tab, so an animation
+    // started just before the reader switches away never completes — and the figure stays
+    // frozen at whatever fraction it reached, indefinitely. On this page that meant the
+    // price could read one round while the timestamp beside it read another. A wrong
+    // number displayed confidently is far worse than no transition.
+    const snap = () => {
+      cancelAnimationFrame(frameRef.current);
       fromRef.current = value;
       setShown(value);
+    };
+
+    if (reducedMotion() || document.hidden) {
+      snap();
       return;
     }
 
     const started = performance.now();
     const tick = (now: number) => {
       const t = Math.min((now - started) / duration, 1);
+      if (t >= 1) {
+        // Finish exactly on the target rather than on the last interpolated step, so
+        // repeated updates can never accumulate drift.
+        fromRef.current = value;
+        setShown(value);
+        return;
+      }
       setShown(from + (value - from) * easeOut(t));
-      if (t < 1) frameRef.current = requestAnimationFrame(tick);
-      else fromRef.current = value;
+      frameRef.current = requestAnimationFrame(tick);
     };
     frameRef.current = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frameRef.current);
+
+    document.addEventListener("visibilitychange", snap);
+    return () => {
+      document.removeEventListener("visibilitychange", snap);
+      // An interrupted animation must still leave the correct number on screen: this
+      // effect is torn down whenever `value` changes again mid-flight, and stranding the
+      // partial figure there is the bug this whole comment exists about.
+      cancelAnimationFrame(frameRef.current);
+      fromRef.current = value;
+      setShown(value);
+    };
   }, [value, duration]);
 
   return <span className={className}>{format(shown)}</span>;

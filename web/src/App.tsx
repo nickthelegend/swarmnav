@@ -616,7 +616,15 @@ function Dashboard({health}: {health: Health}) {
                               <div className="cell-stack">
                                 <span className="who">
                                   {a.agentId ?? "unknown"}
-                                  {live?.rogue && (
+                                  {/*
+                                    Only while the round is actually running. Being fed a
+                                    corrupted dossier is a property of one round, but this
+                                    table is standing state — leaving the badge here after
+                                    the round settles reads as "this agent is compromised"
+                                    rather than "this agent was targeted once", which is a
+                                    different and untrue claim.
+                                  */}
+                                  {stream.running && live?.rogue && (
                                     <span className="badge alert" style={{marginLeft: 8}}>
                                       corrupted feed
                                     </span>

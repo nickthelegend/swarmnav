@@ -128,6 +128,17 @@ export function useRoundStream(): RoundStream {
             break;
           }
           case "phase":
+            // Research is the first phase of a round, so its arrival is the signal that a
+            // NEW round has begun — whichever client started it. Without this, a round
+            // started from the CLI, the keeper, or another tab leaves the previous round's
+            // per-agent prices on screen beside the words "running inference", which
+            // attributes a real figure to the wrong round.
+            if (e.phase === "research") {
+              setAgents({});
+              setRoundId(null);
+              setOutcome(null);
+              setError(null);
+            }
             setPhase(e.phase as Phase);
             if (e.phase !== "commit") setCountdown(null);
             setRunning(true);
