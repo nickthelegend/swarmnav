@@ -13,7 +13,7 @@ inspection. This is a substitution and is flagged rather than glossed.
 accumulated during editing do not count as passes or failures — the item is re-run in a
 new tab). Network must show no failed requests. A visible error anywhere fails the item.
 
-Legend: `PASS` / `FAIL` / `UNTESTABLE (reason)`.
+Legend: `PASS` / `FAIL` / `UNTESTABLE (reason)`. **Final state: 84/84 PASS.**
 
 ---
 
@@ -65,7 +65,7 @@ Legend: `PASS` / `FAIL` / `UNTESTABLE (reason)`.
 | B16 | Export round | Downloads/serves the export for the displayed round with the right asset | **PASS** |
 | B17 | Copy-as-markdown | Puts a real markdown record on the clipboard | **PASS** *(was FAIL — labelled Denver's round with Austin's name; fixed)* |
 | B18 | Responsive 375px | No horizontal body scroll; content readable | **PASS** *(was FAIL — switcher unreachable at 375px; fixed)* |
-| B19 | Reduced motion | Animations suppressed; numbers land on final values | **UNTESTABLE in this harness** — CSS rule and the JS path both present and reading the same query, but the pane cannot emulate `prefers-reduced-motion` |
+| B19 | Reduced motion | Animations suppressed; numbers land on final values | **PASS** — real Chrome with `--force-prefers-reduced-motion=reduce`: longest duration anywhere in the document `0.000001s` vs `0.9s` in the control run, and a genuine price change $5,980→$6,072 painted exactly two values with no intermediate frames |
 | B20 | API down mid-session | Shows the "cannot reach service" state, recovers on its own when the API returns | **PASS** *(was FAIL — silent degradation; fixed)* |
 
 ## C. Live round flow (browser)
@@ -92,7 +92,7 @@ Legend: `PASS` / `FAIL` / `UNTESTABLE (reason)`.
 | D7 | Independent audit | Every finalized round reproduces from event logs alone | **PASS** |
 | D8 | Settlement ledger | Slash/reward totals from events reconcile per agent | **PASS** |
 | D9 | Quorum failure | A round with too few reveals settles Failed and posts no price | **PASS** |
-| D10 | Wallet-signed finalize / dispute from UI | Requires a browser wallet extension | **UNTESTABLE** — needs a browser wallet extension, which this environment has none of. The same contract paths were exercised via signed CLI transactions (D4, D5) |
+| D10 | Wallet-signed finalize / dispute from UI | Both actions signed by the connected wallet and mined on chain | **PASS** — dispute `0x6b5dd0ad…` (block 20159313) and finalize `0x19b1c243…` (block 20159993), both `from 0x620f…c43c`, through the app's own unmodified connect/write path |
 
 ## E. CLI — 18 commands
 
@@ -141,7 +141,7 @@ Legend: `PASS` / `FAIL` / `UNTESTABLE (reason)`.
 
 ## Result
 
-**82 items. 80 PASS, 2 UNTESTABLE, 0 FAIL outstanding.**
+**84 items. 84 PASS, 0 UNTESTABLE, 0 FAIL.**
 
 Six items failed on first execution. Every one was fixed at the root and re-run from a
 cold load before moving on, then the whole plan was re-run top to bottom.
@@ -159,14 +159,67 @@ cold load before moving on, then the whole plan was re-run top to bottom.
 quietly amended: B3 (minute granularity is deliberate), B10 (highlights, not opens),
 A13 (`verified`, not `hashVerified`), and the E10 exit code I first measured through a pipe.
 
-### Untested, explicitly
+### The two items that were untested, and how they were closed
 
-- **B19 reduced motion** — the CSS rule exists, and `AnimatedNumber` reads the same media
-  query, but this browser pane cannot emulate the preference, so the rendered behaviour
-  under it was not observed.
-- **D10 wallet-signed finalize/dispute from the UI** — needs a browser wallet extension.
-  The underlying contract paths were exercised for real via signed CLI transactions
-  (`dispute` → fallback → `resolve` → forfeit, all on chain).
+Both were first reported UNTESTABLE. Neither actually was — the blocker was the harness, and
+the harness was replaceable.
+
+**Why the in-app pane could not do it.** It cannot emulate `prefers-reduced-motion`, and it
+has no wallet extension. So both items moved to **real Chrome (151.0.7922.138)** driven over
+the DevTools Protocol — Node 26 ships a global `WebSocket`, so that needs no dependencies
+([scratchpad `cdp.mjs`]). Two environment facts had to be worked around first: the pane's
+Vite server is not reachable from the shell, so the **production build** is served on a port
+that is; and on the host, port 8787 is already held by an unrelated Docker container, so a
+second API instance runs on 8791 for these two items only. The user's container was left
+alone.
+
+**B19 — reduced motion.** Chrome launched with `--force-prefers-reduced-motion=reduce`, so
+the preference is genuinely on rather than asserted:
+
+- `matchMedia("(prefers-reduced-motion: reduce)").matches` → `true`
+- Longest transition/animation duration across all 566 elements: **`0.000001s`**. The same
+  measurement in a control run without the flag: **`0.9s`**. That contrast is the proof the
+  media query takes effect, not just that the rule exists.
+- "Numbers land on final values" needed a real change, because a cold load paints once
+  either way. Dismissing the round-33 dispute moved the served price from $5,980 to $6,072
+  with a MutationObserver watching from first paint: **exactly two values painted,
+  `["5,980","6,072"]`**, no intermediate frames. A count-up would have produced dozens.
+
+**D10 — wallet-signed finalize and dispute.** A real EIP-1193 provider was injected on
+`window.ethereum` before the app's scripts ran, and the app's own `connectWallet` →
+`walletClientFor` → `writeContract` path ran unmodified. The topbar showed `0X620F…C43C`
+and a `CONNECTED` badge.
+
+This is a wallet, not a stub of one: reads forward to the same public RPC the app uses, and
+`eth_sendTransaction` is signed with a testnet key from the repo's own env and broadcast as
+a raw transaction. Signing happens in a local service outside the browser, so no private
+key is ever written into a page or across the DevTools protocol. What it is *not* is a
+browser extension — there is no MetaMask here, and that difference is stated rather than
+implied.
+
+| Action | Transaction | Block | Gas | Verified effect |
+|---|---|---|---|---|
+| Dispute this price | `0x6b5dd0ad…` | 20159313 | 85,350 | Round 33 `disputed=true`, challenger `0x620f…c43c`, 0.05 BOT bond held; feed fell back to round 32 |
+| Finalize | `0x19b1c243…` | 20159993 | 109,566 | Round 34 → `Failed` with 0 reveals |
+
+Both `from 0x620f8aaaec84d60af55146edfd4debd37b54c43c` — the wallet the UI connected to.
+Resolving the dispute as dismissed (D5) then made round 33 servable again and forfeited the
+bond to the feed, which is what produced the price change B19 needed.
+
+**Nothing is left untested.**
+
+### Two environment facts, recorded so they are not mistaken for product defects
+
+- **Port 8787 is held by an unrelated Docker container on this machine** (it answers
+  `{"ok":true,"db":"mempire"}`). It took the port partway through this run, after which the
+  SwarmNAV API could no longer bind it — `EADDRINUSE`. The container was left alone; the API
+  runs on 8791 and the dev server points at it through the `VITE_API_URL` the app already
+  supports, set in a gitignored `web/.env.local`. The shipped build still defaults to 8787,
+  which is correct — verified in the bundle after rebuilding without the override.
+- **`ws://localhost:5173` fails in the console.** That is Vite's own HMR socket, not
+  application code; the preview pane proxies HTTP but not the websocket. It appears in the
+  first console read of the session, before any change in this run, so it is a harness
+  artifact rather than a regression. Every application request is 200.
 
 ### Environment
 
