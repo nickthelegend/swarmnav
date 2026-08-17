@@ -13,7 +13,7 @@
  */
 import {asset, dossier, sharesOutstanding, type AssetKey, type Corruption} from "./data/assets.ts";
 import {fetchTreasuryYields, type TreasuryYields} from "./data/marketData.ts";
-import {fetchMarketSnapshot, formatSnapshot, type MarketSnapshot, type MetroKey} from "@swarmnav/rwa-feeds";
+import {fetchMarketSnapshot, formatSnapshot, type MarketSnapshot, type MetroKey} from "rwa-feeds";
 import type {AgentId} from "./config.ts";
 
 export interface MethodologyContext {

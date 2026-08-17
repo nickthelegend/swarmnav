@@ -41,6 +41,17 @@ export interface InferenceResult {
 export const DEFAULT_MODEL = process.env.SWARMNAV_MODEL ?? "claude-opus-5";
 
 /**
+ * Output budget per valuation.
+ *
+ * Raised from 2000. Once each agent began reading a live market block alongside its dossier
+ * slice, the answers got longer — the models cite the specific series they leaned on, and
+ * name the ones they could not corroborate — and 2000 tokens started cutting them off
+ * mid-JSON. A truncated answer is a failed round and a wasted inference call, so this sits
+ * with headroom rather than at the edge of what a good answer needs.
+ */
+export const DEFAULT_MAX_TOKENS = Number(process.env.SWARMNAV_MAX_TOKENS ?? 4000);
+
+/**
  * JSON Schema the model's answer is constrained to on the API transport, and
  * validated against on both transports.
  */
@@ -112,8 +123,8 @@ export async function valuate(opts: {
     try {
       const result =
         transport === "anthropic-api"
-          ? await viaAnthropicApi(opts.system, opts.user, model, opts.maxTokens ?? 2000)
-          : await viaClaudeCli(opts.system, opts.user, model, opts.maxTokens ?? 2000);
+          ? await viaAnthropicApi(opts.system, opts.user, model, opts.maxTokens ?? DEFAULT_MAX_TOKENS)
+          : await viaClaudeCli(opts.system, opts.user, model, opts.maxTokens ?? DEFAULT_MAX_TOKENS);
       return {...result, rawPrompt: opts.user};
     } catch (err) {
       lastError = err;
@@ -240,7 +251,19 @@ function run(cmd: string, args: string[]): Promise<{stdout: string; code: number
  */
 export function parseValuation(text: string): Valuation {
   const json = extractJsonObject(text);
-  if (!json) throw new InferenceFailed(`no JSON object in model output: ${text.slice(0, 300)}`);
+  if (!json) {
+    // Distinguish "the model answered in prose" from "the model was cut off", because the
+    // fixes are different and the raw text alone does not make it obvious. A truncated
+    // answer opens a JSON object and never closes it, which is exactly what an exhausted
+    // output budget looks like.
+    const looksTruncated = text.trimStart().startsWith("{") && !text.trimEnd().endsWith("}");
+    throw new InferenceFailed(
+      looksTruncated
+        ? `model output was cut off mid-JSON — the ${DEFAULT_MAX_TOKENS}-token output budget ` +
+          `was not enough for this answer. Raise maxTokens. Output began: ${text.slice(0, 200)}`
+        : `no JSON object in model output: ${text.slice(0, 300)}`,
+    );
+  }
 
   let parsed: unknown;
   try {

@@ -14,7 +14,7 @@ import {METHODOLOGIES, toPerSharePriceWei, type MethodologyContext} from "./meth
 import {valuate, type InferenceResult} from "./llm.ts";
 import {recordSubmission, setRevealTx} from "./db.ts";
 import {asset, type AssetKey} from "./data/assets.ts";
-import type {MarketSnapshot} from "@swarmnav/rwa-feeds";
+import type {MarketSnapshot} from "rwa-feeds";
 
 /** The result of an agent's research step, before it is bound to a round. */
 export interface AgentResearch {

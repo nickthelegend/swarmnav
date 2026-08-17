@@ -1235,7 +1235,7 @@ async function market(assetArg?: string) {
     throw new Error(`unknown asset "${key}". known: ${ASSET_KEYS.join(", ")}`);
   }
 
-  const {fetchMarketSnapshot, formatSnapshot} = await import("@swarmnav/rwa-feeds");
+  const {fetchMarketSnapshot, formatSnapshot} = await import("rwa-feeds");
   const a = asset(key);
   const snapshot = await fetchMarketSnapshot({metro: a.metro});
 

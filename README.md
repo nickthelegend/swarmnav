@@ -110,7 +110,7 @@ The data layer is a standalone package — [`packages/rwa-feeds`](packages/rwa-f
 installable on its own:
 
 ```bash
-npm install @swarmnav/rwa-feeds
+npm install rwa-feeds
 npx rwa-feeds snapshot --metro austin
 ```
 

@@ -1,4 +1,4 @@
-# @swarmnav/rwa-feeds
+# rwa-feeds
 
 Live market data for valuing real-world assets, from public sources that need **no API key**.
 
@@ -8,7 +8,7 @@ metro-level labour data — fetched together, dated, and attributed to the serie
 from.
 
 ```bash
-npm install @swarmnav/rwa-feeds
+npm install rwa-feeds
 ```
 
 Zero runtime dependencies. Node 18+ (uses global `fetch`).
@@ -26,7 +26,7 @@ This package fetches them, and refuses to invent them.
 ## Use it
 
 ```ts
-import {fetchMarketSnapshot, formatSnapshot} from "@swarmnav/rwa-feeds";
+import {fetchMarketSnapshot, formatSnapshot} from "rwa-feeds";
 
 const snapshot = await fetchMarketSnapshot({metro: "austin"});
 
@@ -67,7 +67,7 @@ npx rwa-feeds list                        # every series, and what each is for
 Any FRED or BLS series id works, not just the curated set:
 
 ```ts
-import {fetchFredSeries, fetchBlsSeries} from "@swarmnav/rwa-feeds";
+import {fetchFredSeries, fetchBlsSeries} from "rwa-feeds";
 
 const mortgage = await fetchFredSeries("MORTGAGE30US");
 mortgage.latest;       // { date: "2026-08-13", value: 6.67 }
