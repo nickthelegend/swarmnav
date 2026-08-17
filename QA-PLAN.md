@@ -13,7 +13,7 @@ inspection. This is a substitution and is flagged rather than glossed.
 accumulated during editing do not count as passes or failures — the item is re-run in a
 new tab). Network must show no failed requests. A visible error anywhere fails the item.
 
-Legend: `PASS` / `FAIL` / `UNTESTABLE (reason)`. **Final state: 84/84 PASS.**
+Legend: `PASS` / `FAIL` / `UNTESTABLE (reason)`. **Final state: 94/94 PASS.**
 
 ---
 
@@ -137,11 +137,30 @@ Legend: `PASS` / `FAIL` / `UNTESTABLE (reason)`. **Final state: 84/84 PASS.**
 | G5 | Web typecheck + build | Clean | **PASS** |
 
 
+## H. Operator entry points — the CLI as a product, and the Claude skill
+
+Added in a later pass. Section E already covered each CLI command's behaviour; this section
+covers the CLI as something a *person* is handed, and the skill that lets it be driven from a
+prompt.
+
+| # | Item | Correct means | Status |
+|---|---|---|---|
+| H1 | `node src/cli.ts` with no args | Lists every command with a one-line description; exit 0; no stack trace | **PASS** — 22 lines, exit 0, no stack trace |
+| H2 | Command list matches reality | Every command in the help dispatches to a real implementation, and every implemented command appears in the help | **PASS** — 18 dispatched, 18 documented, neither direction has a gap |
+| H3 | `doctor` on a healthy stack | Nine checks, all `ok`, "ready to run a round", exit 0 | **PASS** — 9 `ok`, "ready to run a round", exit 0 |
+| H4 | `doctor` on a broken stack | Names the specific failure and prints the command that fixes it; exit non-zero | **PASS** — with `claude` off PATH and no API key: `FAIL Inference no transport available` + its fix, exit 1; and `round` refuses outright — *"will not fabricate a valuation"* |
+| H5 | Agents spin up and price an asset | `round` runs four real inferences, ten real transactions, and posts a price the chain then serves | **PASS** — round 35 on Denver: 4 real inferences, 10 transactions, 1,550,090 gas, 0.031 tBOT; chain now serves $5,659.72/share and `audit 35` reproduces it from logs |
+| H6 | RWA inputs are real | The Treasury yield curve is fetched over HTTPS at round time and the figure used matches the published curve | **PASS** — agents used 10Y 4.68% dated 08/14/2026; the published curve fetched independently returns 4.68 for that exact date |
+| H7 | Skill file is valid | `SKILL.md` has name + description frontmatter and is discovered by the harness | **PASS** — the harness surfaced `swarmnav` in its available-skills list during this run, and the skill loaded and drove the work |
+| H8 | Skill commands are correct as written | Every command in the skill runs verbatim, including argument order | **PASS** — all 18 commands referenced exist; `resolve`'s documented order matches the real `(roundArg, verdictArg, assetArg)` signature |
+| H9 | Skill's failure table is accurate | Each "doctor says → fix" row reflects what doctor actually prints and what actually fixes it | **PASS** *(was FAIL — three of five rows quoted wording doctor never prints; corrected to `short:`, `blocked:`, `no transport available`, each now verified present in `cli.ts`)* |
+| H10 | Skill safety rules hold | Nothing in the skill can spend mainnet BOT without an explicit human decision | **PASS** — 677 appears only in the prohibition; `CHAIN_ID=968` and no command overrides it |
+
 ---
 
 ## Result
 
-**84 items. 84 PASS, 0 UNTESTABLE, 0 FAIL.**
+**94 items. 94 PASS, 0 UNTESTABLE, 0 FAIL.**
 
 Six items failed on first execution. Every one was fixed at the root and re-run from a
 cold load before moving on, then the whole plan was re-run top to bottom.
@@ -207,6 +226,17 @@ Resolving the dispute as dismissed (D5) then made round 33 servable again and fo
 bond to the feed, which is what produced the price change B19 needed.
 
 **Nothing is left untested.**
+
+### The skill defect the QA pass caught
+
+The skill loader substitutes `$<digit>` in a `SKILL.md` with the invocation's positional
+arguments. Three dollar figures in the first draft — `$27,869,520` and `$6,130` twice — were
+therefore silently rewritten the moment the skill was invoked with any arguments: the attack
+example rendered as *"27,869,520 against a asset,130 median"*. `$SWARM` and other
+`$<letter>` forms are untouched, which is why it was easy to miss.
+
+Found by invoking the skill and reading what actually arrived rather than what was written.
+Figures are now written without the sigil, and there are no `$<digit>` sequences left.
 
 ### Two environment facts, recorded so they are not mistaken for product defects
 
