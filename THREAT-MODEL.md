@@ -242,3 +242,15 @@ Listed plainly, because a reviewer will find them anyway and the pitch is honest
 - **Data-source poisoning upstream.** The dossier is issuer-disclosed material. If the
   issuer lies, every agent reasons correctly from a false premise and the oracle prices the
   lie. Only the Treasury yield is independently sourced.
+- **A silent change to `maxAge`.** `PriceFeed.setMaxAge` is owner-only and emits no event,
+  and `maxAge` lives in a private struct with no getter. So the staleness threshold can be
+  changed without any observer being able to detect it, and the countdown the dashboard
+  shows is the value from the `AssetRegistered` log — the threshold *as registered*, not
+  necessarily the one in force. This is a defect in the deployed contract rather than a
+  design decision. It is recorded rather than patched because fixing it means redeploying
+  `PriceFeed`, which would discard the price history this deployment exists to demonstrate;
+  the fix belongs in the next deploy, as an event on `setMaxAge` and a public getter.
+- **A stuck nonce.** An RPC outage can leave a wallet with a consumed nonce and no mined
+  transaction, blocking every later transaction from that wallet. The keeper detects this
+  and refuses to start rather than retrying into it, but clearing it needs an operator
+  (`cli unstick`). An unattended keeper stays down until someone runs that.

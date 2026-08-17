@@ -50,9 +50,21 @@ an asset that trades continuously, use them. This exists for the assets they can
 
 ### What a round costs
 
-Measured, not estimated — four inference calls plus ten transactions per round. On testnet
-at 20 gwei a full round costs roughly **0.03 tBOT** in gas across all five wallets. The
-inference is the real cost driver, and the local CLI transport does not report per-call
+Measured by the system, not estimated — four inference calls plus ten transactions per
+round. Every transaction goes through one `send`, which meters its receipt and prices it at
+the `effectiveGasPrice` that receipt was actually charged, so the figure is a count rather
+than a projection:
+
+| Asset | Transactions | Gas | Cost |
+|---|---|---|---|
+| Austin (round 25) | 10 | 1,452,027 | 0.02904054 tBOT |
+| Aurora (round 24) | 10 | 1,550,708 | 0.03101416 tBOT |
+
+The round log prints it, `GET /api/rounds` carries it per round, and it is stored, so the
+number is reproducible rather than something quoted once in a README. Rounds run before the
+meter existed keep a null cost instead of a backfilled average.
+
+The inference is the real cost driver, and the local CLI transport does not report per-call
 token usage, so the dollar figure is honestly unknown rather than guessed at. That gap is
 recorded in [IDEAS-V2.md](IDEAS-V2.md) rather than filled with a made-up number.
 
@@ -150,6 +162,7 @@ node src/cli.ts lending           # exercise the vault against the live feed
 node src/cli.ts verify <hash>     # recompute one submission's provenance hash
 node src/cli.ts backup            # safe copy of the provenance database
 node src/cli.ts check             # verify the database and report what it holds
+node src/cli.ts unstick           # clear a wallet whose nonce is blocked
 ```
 
 Gas and bonds are two different assets doing two different jobs: `fund` sends the coin that
@@ -360,6 +373,16 @@ unavailable inference transport and empty wallets all get worse under retry pres
 refuses to collide with a round started from the dashboard, and finishes the round in
 flight before exiting on a signal. `GET /api/keeper` reports whether it is running, how
 many rounds it has completed and failed, and when the next one is due.
+
+**The one failure it cannot recover from.** An RPC outage on this chain can accept a
+transaction, never mine it, and then fail to find it by hash. The nonce it consumed stays
+consumed, so everything behind it queues forever. Exponential backoff makes that worse
+rather than better — each retry queues another transaction behind the same wall. A round's
+pre-flight therefore checks for a blocked nonce and refuses in about a second with the
+command that fixes it, rather than stalling silently for eight minutes. `node src/cli.ts
+unstick` replaces the stuck nonces with no-ops at a gas price high enough to displace them.
+It is a separate command because replacing a transaction that may still be in flight is an
+operator's call, not a round's.
 
 It is a foreground process on purpose. An operator watching the log is the supervision, and
 anything longer-lived belongs to systemd or a container runtime that already knows how to
