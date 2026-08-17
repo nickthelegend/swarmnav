@@ -46,9 +46,18 @@ export function chainFor(chainId: ChainId = CHAIN_ID) {
   return anvil;
 }
 
-/** Reads a contract ABI out of Foundry's artifact directory. */
+/**
+ * Reads a contract ABI out of Foundry's artifact directory.
+ *
+ * `SWARMNAV_ABI_DIR` points at a copy of that directory, for a host built from one
+ * subdirectory of the repo that cannot see `contracts/out` at all. It must stay a *copy of
+ * the build output* rather than hand-maintained ABIs — reading Foundry's own artifacts is
+ * what makes drift between this code and the deployed bytecode impossible, and hand-writing
+ * them would trade that guarantee for convenience.
+ */
 export function abiOf(contract: string, file = `${contract}.sol`): Abi {
-  const path = join(REPO_ROOT, "contracts", "out", file, `${contract}.json`);
+  const root = process.env.SWARMNAV_ABI_DIR ?? join(REPO_ROOT, "contracts", "out");
+  const path = join(root, file, `${contract}.json`);
   try {
     return JSON.parse(readFileSync(path, "utf8")).abi as Abi;
   } catch {

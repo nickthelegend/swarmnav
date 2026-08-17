@@ -88,7 +88,18 @@ export interface Deployment {
   outlierThresholdBps: number;
 }
 
+/**
+ * Where the deployment manifest lives.
+ *
+ * `SWARMNAV_DEPLOYMENTS_DIR` first, because a hosted service is usually built from one
+ * subdirectory of the repo and cannot see `contracts/` at all — without an override the
+ * manifest is simply absent and every address-dependent route reports "not deployed" while
+ * looking healthy otherwise. Falls back to the repo layout, which is what a local checkout
+ * always has.
+ */
 export function deploymentPath(chainId: ChainId = CHAIN_ID): string {
+  const dir = process.env.SWARMNAV_DEPLOYMENTS_DIR;
+  if (dir) return join(dir, `${chainId}.json`);
   return join(REPO_ROOT, "contracts", "deployments", `${chainId}.json`);
 }
 

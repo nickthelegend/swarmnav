@@ -1,5 +1,17 @@
 # SwarmNAV
 
+**Live dashboard:** https://swarmnav-web-production.up.railway.app
+**Live API:** https://swarmnav-api-production.up.railway.app/api/health ·
+[OpenAPI](https://swarmnav-api-production.up.railway.app/api/openapi.json)
+**Contracts (BOT Chain testnet 968):** [ConsensusRound](https://scan.bohr.life/address/0x14Fe8f5041f9a8925dEc9BC93d178e210b0d33A6) ·
+[PriceFeed](https://scan.bohr.life/address/0x7B12416E33f94A55f9933F4269C766EfdfeffBFD) ·
+[AgentRegistry](https://scan.bohr.life/address/0xA13ED5816bEbC78312D81D4c0c878BdD4cFb9fAD) — source verified
+**Package:** [`rwa-feeds`](https://www.npmjs.com/package/rwa-feeds) on npm
+
+The hosted instance is read-only on purpose: it holds no private keys, so the round controls
+are disabled and it says so. Every figure it serves is read from the chain, and every
+provenance document verifies against a hash the chain already holds.
+
 **A price oracle for real-world assets that have no market to aggregate.**
 
 Built for the BOT Chain hackathon — AI Native Applications track.

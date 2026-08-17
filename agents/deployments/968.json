@@ -1,0 +1,34 @@
+{
+  "agentRegistry": "0xA13ED5816bEbC78312D81D4c0c878BdD4cFb9fAD",
+  "aggregatorV3": "0x01EdF1548062C6f5515F63F9DB7194469897CC29",
+  "assetDescription": "Austin TX Class-B office, 42,000 sqft, 1998 build",
+  "assetId": "0x8af23854e0962122285c042e246c481e9bd34caca96574f52887deb51763aac0",
+  "chainId": 968,
+  "collateralVault": "0x2B1477E3CA44624De9A169267ea274721D3DA429",
+  "commitWindow": 60,
+  "consensusRound": "0x14Fe8f5041f9a8925dEc9BC93d178e210b0d33A6",
+  "deployer": "0x620F8aAAEc84d60AF55146edFD4dEBD37B54C43c",
+  "disputeWindow": 60,
+  "maxDeviationBps": 1000,
+  "minQuorum": 3,
+  "minStake": "50000000000000000000",
+  "outlierThresholdBps": 2000,
+  "priceFeed": "0x7B12416E33f94A55f9933F4269C766EfdfeffBFD",
+  "revealWindow": 180,
+  "rwaShareToken": "0xDd017a5F924D1983d2af36B90AE10227cA1eCe00",
+  "swarmRedeemer": "0x98F698e9dc8e8af014B674015D6A9A705b84DDbD",
+  "swarmToken": "0x6f50B2544018868dB1557C06e56BaC746120aA5E",
+  "usdx": "0x3FeF6F9ef47D18BC0Df2852633Ef70Ca3c920B9A",
+  "assets": {
+    "austin": {
+      "assetId": "0x8af23854e0962122285c042e246c481e9bd34caca96574f52887deb51763aac0",
+      "description": "Austin TX Class-B office, 42,000 sqft, 1998 build",
+      "aggregator": "0x01EdF1548062C6f5515F63F9DB7194469897CC29"
+    },
+    "denver": {
+      "assetId": "0xc3c1f5f25ee95fa8fb8955b6238f0878f82efe96f5df8855c8ab6cea6328ee6a",
+      "description": "Aurora CO flex/industrial, 61,500 sqft, single-tenant NNN",
+      "aggregator": "0xb66f310E24Cd30336D3819b0822e7f4D6Ac0799C"
+    }
+  }
+}
