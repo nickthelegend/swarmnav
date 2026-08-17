@@ -20,6 +20,7 @@ import {
   deployedAssetKeys,
   AGENT_IDS,
   API_PORT,
+  PUBLIC_URL,
   CHAIN_ID,
   agentAddress,
   isDeployed,
@@ -647,7 +648,11 @@ function openApiSpec() {
         "chain: the reasoning document behind each submission, and the ability to drive a " +
         "round.",
     },
-    servers: [{url: `http://localhost:${API_PORT}`, description: "Local operator service"}],
+    servers: [
+      PUBLIC_URL
+        ? {url: PUBLIC_URL, description: "Hosted service"}
+        : {url: `http://localhost:${API_PORT}`, description: "Local operator service"},
+    ],
     paths: {
       "/api/health": {
         get: {

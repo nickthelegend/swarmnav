@@ -135,7 +135,22 @@ export function agentAddress(id: AgentId): `0x${string}` {
 }
 
 export const DB_PATH = process.env.SWARMNAV_DB ?? join(HERE, "..", "data", "swarmnav.db");
-export const API_PORT = Number(process.env.SWARMNAV_API_PORT ?? 8787);
+/**
+ * Port the API listens on.
+ *
+ * `SWARMNAV_API_PORT` first so an operator can pin it deliberately, then `PORT` because
+ * every host — Railway, Render, Fly, Heroku — assigns one that way and a service that
+ * ignores it never becomes reachable, then the local default.
+ */
+export const API_PORT = Number(process.env.SWARMNAV_API_PORT ?? process.env.PORT ?? 8787);
+
+/**
+ * Public base URL, when this service is hosted behind one.
+ *
+ * Only used to describe the API in its own OpenAPI document. A spec served from a public
+ * host that tells an integrator to call localhost is worse than no spec.
+ */
+export const PUBLIC_URL = process.env.SWARMNAV_PUBLIC_URL ?? null;
 
 
 /**

@@ -5,14 +5,15 @@
   "type": "module",
   "description": "SwarmNAV off-chain valuation agents: independent AI appraisers that stake, reason, and settle on-chain.",
   "engines": {
-    "node": ">=22.6"
+    "node": ">=23.6"
   },
   "scripts": {
     "swarmnav": "node src/cli.ts",
     "register": "node src/cli.ts register",
     "round": "node src/cli.ts round",
     "status": "node src/cli.ts status",
-    "serve": "node src/server.ts"
+    "serve": "node src/server.ts",
+    "start": "node scripts/seed-db.mjs && node src/server.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.117.1",

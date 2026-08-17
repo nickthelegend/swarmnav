@@ -28,6 +28,10 @@ agents/data/*.db
 agents/data/*.db-journal
 agents/data/*.db-wal
 agents/data/*.db-shm
+# ...except the demo seed. A consistent snapshot of this deployment's real round history,
+# committed so a hosted instance can serve provenance from a fresh volume. Real rounds,
+# real reasoning, real hashes — a copy of what actually happened, not fabricated rows.
+!agents/data/seed.db
 agents/logs/
 
 # Frontend
