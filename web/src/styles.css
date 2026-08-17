@@ -1812,3 +1812,28 @@ kbd {
   background: var(--live);
   color: var(--ground);
 }
+
+/* Below ~620px two asset names side by side are wider than the viewport.
+   `.block-head` wraps, but `.assets` is a flex row of nowrap tabs, so it kept its full
+   width and the second tab was cut off past the right edge with nothing scrollable above
+   it — on a phone the other feed was simply unreachable.
+
+   Stacking rather than scrolling: a scroll strip hides the second asset until someone
+   thinks to swipe it, and this world is built out of full-width rows anyway, so two rows
+   is the native answer rather than a concession. */
+@media (max-width: 620px) {
+  .assets {
+    flex-direction: column;
+    width: 100%;
+  }
+  .asset-tab {
+    width: 100%;
+    text-align: left;
+    padding: 6px 11px;
+    white-space: normal;
+  }
+  .asset-tab + .asset-tab {
+    border-left: none;
+    border-top: 1px solid var(--edge);
+  }
+}

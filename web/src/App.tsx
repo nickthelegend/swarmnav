@@ -138,20 +138,43 @@ export function App() {
     );
   }
 
-  return <Dashboard health={health} refreshHealth={refreshHealth} />;
+  return <Dashboard health={health} refreshHealth={refreshHealth} serviceError={healthError} />;
 }
 
 /* ============================================================ dashboard */
 
-function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () => void}) {
+function Dashboard({
+  health,
+  refreshHealth,
+  serviceError,
+}: {
+  health: Health;
+  refreshHealth: () => void;
+  /**
+   * Set when the health poll has started failing after the dashboard already loaded.
+   *
+   * The page deliberately survives this — every consensus figure is read from the chain,
+   * so the price, the swarm and the history are all still true with the service down. What
+   * is *not* still true is anything that needs the service: running a round, and opening a
+   * reasoning document. Those used to stay enabled and fail on click with no explanation.
+   */
+  serviceError: string | null;
+}) {
   const chainId = health.chainId;
 
-  // Which asset this dashboard is showing. Read from the URL first so ?asset=denver is a
-  // shareable link to that feed, not just a local toggle.
+  // Which asset this dashboard is showing.
+  //
+  // `?asset=` is honoured so a link addresses a specific feed, but it is a value a stranger
+  // can type, so it is validated against what this deployment actually prices *before* any
+  // read goes out. It used to be passed straight through and corrected a moment later,
+  // which meant a nonsense key produced a real 404 against `/api/asset` on the way to
+  // recovering — the page looked right and the console said otherwise.
+  //
+  // `null` means "not resolved yet" and holds the reads back for the one request it takes
+  // to find out; `undefined` would mean the deployment's default asset, which is a
+  // different thing and would fetch the wrong feed for a valid `?asset=denver` link.
   const [assets, setAssets] = useState<AssetSummary[]>([]);
-  const [assetKey, setAssetKey] = useState<string | undefined>(
-    () => new URLSearchParams(window.location.search).get("asset") ?? undefined,
-  );
+  const [assetKey, setAssetKey] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -160,9 +183,9 @@ function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () =
       .then((list) => {
         if (!live) return;
         setAssets(list);
-        // An ?asset= naming something this deployment does not price would otherwise
-        // leave the dashboard reading a feed that cannot exist.
-        setAssetKey((cur) => (cur && list.some((a) => a.key === cur) ? cur : list[0]?.key));
+        const requested = new URLSearchParams(window.location.search).get("asset");
+        const valid = requested && list.some((a) => a.key === requested);
+        setAssetKey(valid ? requested : (list[0]?.key ?? null));
       })
       .catch(() => undefined);
     return () => {
@@ -331,7 +354,7 @@ function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () =
     !roundDisputed &&
     now < roundRecord.maturesAt;
 
-  const canRun = health.inferenceTransports.length > 0;
+  const canRun = health.inferenceTransports.length > 0 && !serviceError;
   const runBlocked = stream.running || stream.starting || !canRun;
 
   const startRound = useCallback(() => {
@@ -357,8 +380,19 @@ function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () =
           `${(s2.deviationBps / 100).toFixed(1)}% | ${s2.slashed ? "slashed" : "accurate"} |`,
       )
       .join("\n");
+    // The asset actually on screen, not the deployment's default.
+    //
+    // This used to read `deployment.assetDescription`, which is the manifest default, so a
+    // Denver round copied out as "Austin TX Class-B office" — Denver's prices under
+    // Austin's name, in a snippet whose whole purpose is to be pasted somewhere else. The
+    // server-side export carried the identical bug and was fixed the same way.
+    const shown = assets.find((a) => a.key === assetKey);
+    const assetLabel = shown
+      ? `${shown.name ?? shown.key} — ${shown.description}`
+      : (deployment?.assetDescription ?? "");
+
     const md = [
-      `### SwarmNAV round ${round.roundId} — ${deployment?.assetDescription ?? ""}`,
+      `### SwarmNAV round ${round.roundId} — ${assetLabel}`,
       "",
       `Posted price **${usd(round.finalPrice)}** per share` +
         (round.capped ? ` (deviation cap engaged; raw median ${usd(round.rawMedian)})` : ""),
@@ -375,7 +409,7 @@ function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () =
     } catch {
       pushToast({kind: "alert", title: "Could not access the clipboard"});
     }
-  }, [round, deployment, chainId, pushToast]);
+  }, [round, deployment, assets, assetKey, chainId, pushToast]);
 
   const selectAsset = useCallback((key: string) => {
     setAssetKey(key);
@@ -489,6 +523,21 @@ function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () =
       </header>
 
       <main className="shell" id="main">
+        {serviceError && (
+          <Notice tone="head" icon="alert" style={{marginBottom: "var(--row)"}}>
+            <strong>The provenance service is unreachable.</strong>
+            <div style={{marginTop: 6}}>
+              Every figure below is still read straight from the chain and is still correct —
+              the price, the swarm, the history and the settlement record do not depend on this
+              service. What it does hold is the reasoning behind each submission and the ability
+              to drive a round, so those are unavailable until it is back. The page retries on
+              its own and will recover without a reload.
+            </div>
+            <div className="faint mono tiny" style={{marginTop: 8, overflowWrap: "anywhere"}}>
+              {serviceError}
+            </div>
+          </Notice>
+        )}
         {loadError && (
           <Notice tone="alert" style={{marginBottom: 16}}>
             <strong>Could not read chain state.</strong>

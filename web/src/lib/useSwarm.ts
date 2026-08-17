@@ -190,10 +190,18 @@ function maxAgeOf(chainId: number, deployment: Deployment, assetId: Hex): Promis
   return cached;
 }
 
-export function useSwarm(chainId: number, assetKey?: string, pollMs = 6000) {
+/**
+ * @param assetKey Which asset to read. `null` means the caller has not resolved one yet —
+ *        no read is issued and the hook stays in its loading state. That distinction
+ *        matters: `undefined` means the deployment's default asset, and treating an
+ *        unresolved key as the default would fetch the wrong feed for a `?asset=denver`
+ *        link and 404 for a key that does not exist at all.
+ */
+export function useSwarm(chainId: number, assetKey?: string | null, pollMs = 6000) {
   const [state, setState] = useState<SwarmState>(EMPTY);
 
   const refresh = useCallback(async () => {
+    if (assetKey === null) return;
     try {
       const [deployment, asset] = await loadStatic(chainId, assetKey);
       const pub = publicClientFor(chainId);
