@@ -755,12 +755,41 @@ async function dispute(roundArg?: string, assetArg?: string) {
     functionName: "disputeBond",
   })) as bigint;
 
-  const record = (await pub.readContract({
-    address: d.priceFeed,
-    abi: ABI.priceFeed,
-    functionName: "getPriceAt",
-    args: [assetId, BigInt(roundId)],
-  })) as {price: bigint; roundId: bigint; finalizedAt: bigint; maturesAt: bigint; disputed: boolean; voided: boolean};
+  // A round id belongs to an asset, and `getPriceAt` reverts with a raw custom error when
+  // the pair does not exist. That is a normal typo — asking for Denver's round while naming
+  // Austin — and answering it with an undecoded selector helps nobody, so the mismatch is
+  // caught here and the round is located on whichever asset actually holds it.
+  let record: {price: bigint; roundId: bigint; finalizedAt: bigint; maturesAt: bigint; disputed: boolean; voided: boolean};
+  try {
+    record = (await pub.readContract({
+      address: d.priceFeed,
+      abi: ABI.priceFeed,
+      functionName: "getPriceAt",
+      args: [assetId, BigInt(roundId)],
+    })) as typeof record;
+  } catch {
+    const elsewhere: string[] = [];
+    for (const other of deployedAssetKeys()) {
+      if (other === key) continue;
+      try {
+        await pub.readContract({
+          address: d.priceFeed,
+          abi: ABI.priceFeed,
+          functionName: "getPriceAt",
+          args: [assetIdFor(other), BigInt(roundId)],
+        });
+        elsewhere.push(other);
+      } catch {
+        // Not on this asset either.
+      }
+    }
+    throw new Error(
+      `Round ${roundId} has no posted price on ${key}.` +
+        (elsewhere.length > 0
+          ? ` It belongs to ${elsewhere.join(", ")} — try: node src/cli.ts dispute ${roundId} ${elsewhere[0]}`
+          : ` No asset on this deployment has a price for round ${roundId}; it may have failed to reach quorum.`),
+    );
+  }
 
   const secondsLeft = Number(record.maturesAt) - Math.floor(Date.now() / 1000);
   console.log(`\nround ${roundId} on ${key}: ${usd(Number(formatEther(record.price)))}/share`);

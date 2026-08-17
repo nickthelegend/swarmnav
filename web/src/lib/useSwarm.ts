@@ -505,7 +505,24 @@ export function useSwarm(chainId: number, assetKey?: string | null, pollMs = 600
     setState((s) => ({...EMPTY, deployment: s.deployment, methodologies: s.methodologies, loading: true}));
     void refresh();
     const timer = setInterval(() => void refresh(), pollMs);
-    return () => clearInterval(timer);
+
+    // Catch up the moment the tab is looked at again.
+    //
+    // Browsers throttle timers in hidden tabs hard — to about once a minute, and after a
+    // few minutes hidden they can stop firing altogether. A dashboard left in a background
+    // tab therefore drifts arbitrarily far behind the chain and, worse, shows the stale
+    // figures with no indication they are stale the instant it is brought forward. Polling
+    // faster would not fix it, because the throttle is on the timer itself. Refreshing on
+    // the visibility change is the only thing that does.
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [refresh, pollMs]);
 
   return {...state, refresh};
