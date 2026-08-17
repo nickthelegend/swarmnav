@@ -468,6 +468,16 @@ kbd {
   color: var(--rule-bright);
 }
 
+/* How far apart the models landed — a qualifier on the price, so it sits under it on
+   the same lattice row rather than competing with the figure. */
+.agreement {
+  margin-top: var(--row-half);
+  max-width: 62ch;
+}
+.agreement .num {
+  color: var(--ink-2);
+}
+
 /* A changed figure arrives in the state colour and settles to its own. */
 .flash-up {
   animation: flashUp 700ms var(--ease);

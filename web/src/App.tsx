@@ -4,7 +4,7 @@ import {formatEther, type Address, type Hex} from "viem";
 import {addressLink, connectWallet, publicClientFor, txLink, walletClientFor} from "./lib/chain";
 import {consensusRoundAbi, priceFeedAbi} from "./lib/abis";
 import {api, type AssetSummary, type Health} from "./lib/api";
-import {fmtEther, useSwarm, type SubmissionView} from "./lib/useSwarm";
+import {fmtEther, useSwarm, type RoundView, type SubmissionView} from "./lib/useSwarm";
 import {PHASE_LABEL, PHASE_ORDER, useRoundStream, type Phase} from "./lib/useRoundStream";
 import {PriceHistory} from "./components/PriceHistory";
 import {ProvenanceDrawer} from "./components/ProvenanceDrawer";
@@ -561,6 +561,9 @@ function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () =
                 </span>
                 <Staleness updatedAt={latestPrice.updatedAt} maxAgeSeconds={config?.maxAgeSeconds ?? null} />
               </div>
+            ) : null}
+            {latestPrice ? (
+              <Agreement round={round} />
             ) : (
               <div style={{marginTop: 12, maxWidth: "60ch"}}>
                 <Notice tone="head">
@@ -1065,6 +1068,46 @@ function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () =
       )}
       <Toasts items={toasts} dismiss={dismissToast} />
     </>
+  );
+}
+
+/* ============================================================ agreement */
+
+/**
+ * How far apart the four methodologies actually landed.
+ *
+ * A consensus price published without its spread hides the most useful thing the round
+ * knows. Four models within 2% of each other and four models 40% apart produce the same
+ * median and are not the same evidence — and on an asset with no market, 40% is the normal
+ * case rather than the alarming one. Saying so is the honest position: this feed's value is
+ * that it makes a defensible number out of genuine disagreement, not that the models agree.
+ *
+ * Computed here from the round's own revealed submissions, which the dashboard already
+ * reads from chain, rather than from the API — the same rule every other consensus figure
+ * on this page follows.
+ */
+function Agreement({round}: {round: RoundView | null}) {
+  if (!round) return null;
+
+  const revealed = round.submissions.filter((s) => s.revealed);
+  if (revealed.length < 2) return null;
+
+  const median = round.rawMedian;
+  if (median <= 0n) return null;
+
+  const prices = revealed.map((s) => s.price);
+  const low = prices.reduce((a, b) => (b < a ? b : a));
+  const high = prices.reduce((a, b) => (b > a ? b : a));
+  const spreadBps = Number(((high - low) * 10_000n) / median);
+
+  return (
+    <div className="agreement">
+      <span className="faint tiny">
+        {revealed.length} valuations spanned{" "}
+        <span className="num">{usd(low)}</span>–<span className="num">{usd(high)}</span>, a{" "}
+        <span className="num">{(spreadBps / 100).toFixed(1)}%</span> spread around the median.
+      </span>
+    </div>
   );
 }
 

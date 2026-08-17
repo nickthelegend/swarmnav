@@ -33,6 +33,7 @@ import {allSubmissions, integrity, recentRounds, submissionByHash, submissionsFo
 import {ASSET_KEYS, DEFAULT_ASSET, asset, type AssetKey} from "./data/assets.ts";
 import {METHODOLOGIES} from "./methodologies.ts";
 import {availableTransports} from "./llm.ts";
+import {verifyAll, verifyRound} from "./verifier.ts";
 
 const routes: Record<string, (url: URL) => unknown | Promise<unknown>> = {
   "/api/health": async () => {
@@ -213,6 +214,47 @@ const routes: Record<string, (url: URL) => unknown | Promise<unknown>> = {
         priceable: known,
       };
     });
+  },
+
+  /**
+   * Every finalized round, recomputed from chain logs, with how much the swarm disagreed.
+   *
+   * Served by this API but not *sourced* from it: the figures come from `Revealed` and
+   * `RoundFinalized` events and an independent median implementation, so a reader can run
+   * `node src/cli.ts audit` and get the same numbers without this server running at all.
+   */
+  "/api/audit": async (url) => {
+    const one = url.searchParams.get("round");
+    const results = one ? [await verifyRound(Number(one))] : await verifyAll();
+    return {
+      chainId: CHAIN_ID,
+      consensusRound: loadDeployment().consensusRound,
+      method:
+        "Revealed logs -> independent weighted median -> compared against RoundFinalized " +
+        "and PricePosted. No view function that aggregates, no database, no cached state.",
+      roundsChecked: results.length,
+      roundsReproduced: results.filter((r) => r.ok).length,
+      rounds: results.map((r) => ({
+        roundId: r.roundId,
+        assetId: r.assetId,
+        reveals: r.reveals.length,
+        recomputedMedianWei: r.recomputedMedian.toString(),
+        reportedMedianWei: r.reportedMedian.toString(),
+        finalPriceWei: r.finalPrice.toString(),
+        capped: r.capped,
+        reproduces: r.ok,
+        problems: r.problems,
+        agreement: r.agreement
+          ? {
+              lowWei: r.agreement.low.toString(),
+              highWei: r.agreement.high.toString(),
+              spreadBps: r.agreement.spreadBps,
+              stdDevWei: r.agreement.stdDev.toString(),
+              coefficientBps: r.agreement.coefficientBps,
+            }
+          : null,
+      })),
+    };
   },
 
   /** One asset's dossier, plus each agent's declared methodology. */
@@ -608,6 +650,20 @@ function openApiSpec() {
             "`symbol` is the gas asset; `stakeSymbol` is the bond asset. They are different " +
             "and conflating them misreports what an agent stands to lose.",
           responses: {"200": {description: "Manifest"}, "404": err},
+        },
+      },
+      "/api/audit": {
+        get: {
+          summary: "Every posted price recomputed from chain logs, with swarm disagreement",
+          description:
+            "Independent verification: prices and weights come from `Revealed` events, the " +
+            "median is recomputed here rather than read from a view function, and the result " +
+            "is compared against `RoundFinalized` and `PricePosted`. `agreement` reports how " +
+            "far apart the four methodologies actually landed — `spreadBps` is high minus low " +
+            "as basis points of the median. A consensus price without its spread hides how " +
+            "much the models disagreed to produce it.",
+          parameters: [{name: "round", in: "query", schema: {type: "integer"}}],
+          responses: {"200": {description: "Verification"}, "400": err},
         },
       },
       "/api/assets": {

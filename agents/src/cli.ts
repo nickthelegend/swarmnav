@@ -37,6 +37,7 @@ import {startKeeper} from "./keeper.ts";
 import {ensureRegistered} from "./agent.ts";
 import {METHODOLOGIES} from "./methodologies.ts";
 import {availableTransports} from "./llm.ts";
+import {chainLabel, verifyAll, verifyRound} from "./verifier.ts";
 import {ASSET_KEYS, DEFAULT_ASSET, asset, sharesOutstanding, type AssetKey} from "./data/assets.ts";
 import {backup, integrity, submissionByHash} from "./db.ts";
 
@@ -70,6 +71,12 @@ async function main() {
       return lending();
     case "unstick":
       return unstick();
+    case "audit":
+      return audit(args[0]);
+    case "dispute":
+      return dispute(args[0], args[1]);
+    case "resolve":
+      return resolve(args[0], args[1], args[2]);
     default:
       console.log(
         [
@@ -87,6 +94,9 @@ async function main() {
           "  verify <sourceHash>    recompute an agent's provenance hash",
           "  lending                exercise the lending market against the feed",
   "  unstick                clear wallets whose nonce is blocked by an unmined tx",
+  "  audit [round]          recompute prices from chain logs alone (all rounds if omitted)",
+  "  dispute <round> [asset]        challenge a provisional price, posting the bond",
+  "  resolve <round> <upheld|dismissed> [asset]  rule on an open dispute",
           "",
           `  agents: ${AGENT_IDS.join(", ")}`,
         ].join("\n"),
@@ -650,4 +660,196 @@ async function unstick() {
   if (cleared === 0 && failed === 0) console.log("\nnothing was stuck\n");
   else console.log(`\ncleared ${cleared} nonce(s), ${failed} could not be cleared\n`);
   if (failed > 0) process.exitCode = 1;
+}
+
+/**
+ * Recomputes posted prices from raw chain logs and reports whether they hold up.
+ *
+ * Deliberately independent: no database, no API, and no aggregating view function. It
+ * reads `Revealed` events, runs its own weighted median, and checks the answer against
+ * `RoundFinalized` and `PricePosted`. A reader who trusts none of this project's own
+ * software can run it and get the same numbers.
+ */
+async function audit(arg?: string) {
+  const one = arg != null && arg !== "" ? Number(arg) : null;
+  if (one != null && !Number.isFinite(one)) throw new Error(`not a round number: ${arg}`);
+
+  const results = one != null ? [await verifyRound(one)] : await verifyAll();
+  if (results.length === 0) {
+    console.log("\nno finalized rounds on this deployment yet\n");
+    return;
+  }
+
+  console.log(`\nrecomputing ${results.length} round(s) from event logs on ${chainLabel()}\n`);
+
+  for (const r of results) {
+    const mark = r.ok ? "OK  " : "FAIL";
+    console.log(
+      `  ${mark} round ${String(r.roundId).padStart(3)}  ` +
+        `${r.reveals.length} reveals  median ${usd(Number(formatEther(r.recomputedMedian)))}` +
+        `${r.capped ? `  -> capped to ${usd(Number(formatEther(r.finalPrice)))}` : ""}`,
+    );
+    if (r.agreement) {
+      console.log(
+        `       spread ${usd(Number(formatEther(r.agreement.low)))}–${usd(Number(formatEther(r.agreement.high)))}` +
+          `  ${(r.agreement.spreadBps / 100).toFixed(1)}% of median` +
+          `  sigma ${(r.agreement.coefficientBps / 100).toFixed(1)}%`,
+      );
+    }
+    for (const p of r.problems) console.log(`       ${p}`);
+  }
+
+  const failed = results.filter((r) => !r.ok);
+  const capped = results.filter((r) => r.capped).length;
+
+  console.log(
+    `\n  ${results.length - failed.length}/${results.length} rounds reproduce exactly` +
+      `${capped > 0 ? `, ${capped} clamped by the deviation cap` : ""}`,
+  );
+  console.log(
+    failed.length === 0
+      ? "  every posted price is reproducible from public logs alone\n"
+      : `  ${failed.length} round(s) did NOT reproduce — see above\n`,
+  );
+
+  if (failed.length > 0) process.exitCode = 1;
+}
+
+/**
+ * Challenges a provisional price before it matures.
+ *
+ * The optimistic dispute window is the mechanism THREAT-MODEL T9 rests on: a price is
+ * provisional for `disputeWindow` seconds, anyone may challenge it by posting a bond, and
+ * a challenged price is immediately unservable. Until this command existed the mechanism
+ * was implemented and tested in Solidity but had never been exercised against the live
+ * deployment, which makes it a claim rather than a demonstrated property.
+ *
+ * Anyone may dispute — it is permissionless by design — but it costs a bond, so a spurious
+ * challenge is not free.
+ */
+async function dispute(roundArg?: string, assetArg?: string) {
+  const roundId = Number(roundArg);
+  if (!Number.isFinite(roundId)) throw new Error("usage: dispute <round> [asset]");
+
+  const key = (assetArg ?? DEFAULT_ASSET) as AssetKey;
+  if (!ASSET_KEYS.includes(key)) throw new Error(`unknown asset "${key}"`);
+
+  const pub = publicClient();
+  const d = loadDeployment();
+  const assetId = assetIdFor(key);
+
+  const bond = (await pub.readContract({
+    address: d.priceFeed,
+    abi: ABI.priceFeed,
+    functionName: "disputeBond",
+  })) as bigint;
+
+  const record = (await pub.readContract({
+    address: d.priceFeed,
+    abi: ABI.priceFeed,
+    functionName: "getPriceAt",
+    args: [assetId, BigInt(roundId)],
+  })) as {price: bigint; roundId: bigint; finalizedAt: bigint; maturesAt: bigint; disputed: boolean; voided: boolean};
+
+  const secondsLeft = Number(record.maturesAt) - Math.floor(Date.now() / 1000);
+  console.log(`\nround ${roundId} on ${key}: ${usd(Number(formatEther(record.price)))}/share`);
+  console.log(`  disputed  ${record.disputed}`);
+  console.log(`  voided    ${record.voided}`);
+  console.log(`  window    ${secondsLeft > 0 ? `${secondsLeft}s remaining` : `closed ${-secondsLeft}s ago`}`);
+
+  // Checked here rather than left to the revert, because "the window closed" is an
+  // expected outcome an operator needs to understand, not a failure to debug.
+  if (secondsLeft <= 0) {
+    throw new Error(
+      `The dispute window for round ${roundId} closed ${-secondsLeft}s ago. A matured price ` +
+        `can no longer be challenged — that is what makes it final. Dispute a round within ` +
+        `${Number(record.maturesAt) - Number(record.finalizedAt)}s of it finalizing.`,
+    );
+  }
+  if (record.disputed) throw new Error(`Round ${roundId} is already disputed.`);
+
+  console.log(`\nposting ${formatEther(bond)} ${sym()} bond…`);
+  const receipt = await send(deployerKey(), {
+    address: d.priceFeed,
+    abi: ABI.priceFeed,
+    functionName: "dispute",
+    args: [assetId, BigInt(roundId)],
+    value: bond,
+  });
+  console.log(`  disputed  ${explorerTx(receipt.hash)}`);
+
+  // The point of the mechanism: a challenged price stops being servable immediately.
+  try {
+    const [price] = (await pub.readContract({
+      address: d.priceFeed,
+      abi: ABI.priceFeed,
+      functionName: "latestPrice",
+      args: [assetId],
+    })) as readonly [bigint, bigint, bigint];
+    console.log(`\n  feed now serves ${usd(Number(formatEther(price)))}/share — the previous good price`);
+  } catch {
+    console.log(`\n  feed now reverts: no matured, undisputed price is available for ${key}`);
+  }
+  console.log(`\n  resolve with: node src/cli.ts resolve ${roundId} <upheld|dismissed> ${key}\n`);
+}
+
+/**
+ * Rules on an open dispute.
+ *
+ * Upheld means the challenge was right: the price is voided permanently and the bond comes
+ * back. Dismissed means it was wrong: the price becomes servable again and the bond is
+ * forfeited. Only the `disputeResolver` may call this — a single address in this build,
+ * which THREAT-MODEL lists among what is genuinely not defended.
+ */
+async function resolve(roundArg?: string, verdictArg?: string, assetArg?: string) {
+  const roundId = Number(roundArg);
+  if (!Number.isFinite(roundId)) throw new Error("usage: resolve <round> <upheld|dismissed> [asset]");
+
+  const verdict = (verdictArg ?? "").toLowerCase();
+  if (verdict !== "upheld" && verdict !== "dismissed") {
+    throw new Error(`verdict must be "upheld" or "dismissed", not "${verdictArg}"`);
+  }
+  const upheld = verdict === "upheld";
+
+  const key = (assetArg ?? DEFAULT_ASSET) as AssetKey;
+  if (!ASSET_KEYS.includes(key)) throw new Error(`unknown asset "${key}"`);
+
+  const pub = publicClient();
+  const d = loadDeployment();
+  const assetId = assetIdFor(key);
+
+  console.log(`\nresolving round ${roundId} on ${key} as ${verdict}…`);
+  const receipt = await send(deployerKey(), {
+    address: d.priceFeed,
+    abi: ABI.priceFeed,
+    functionName: "resolveDispute",
+    args: [assetId, BigInt(roundId), upheld],
+  });
+  console.log(`  resolved  ${explorerTx(receipt.hash)}`);
+
+  const record = (await pub.readContract({
+    address: d.priceFeed,
+    abi: ABI.priceFeed,
+    functionName: "getPriceAt",
+    args: [assetId, BigInt(roundId)],
+  })) as {price: bigint; disputed: boolean; voided: boolean};
+
+  console.log(`\n  round ${roundId}: disputed=${record.disputed} voided=${record.voided}`);
+  console.log(
+    upheld
+      ? "  the price is struck permanently; the bond went back to the challenger"
+      : "  the price is servable again; the bond was forfeited to the feed",
+  );
+
+  try {
+    const [price, rid] = (await pub.readContract({
+      address: d.priceFeed,
+      abi: ABI.priceFeed,
+      functionName: "latestPrice",
+      args: [assetId],
+    })) as readonly [bigint, bigint, bigint];
+    console.log(`  feed now serves ${usd(Number(formatEther(price)))}/share from round ${rid}\n`);
+  } catch {
+    console.log(`  feed reverts: nothing servable for ${key}\n`);
+  }
 }
