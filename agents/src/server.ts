@@ -33,7 +33,7 @@ import {allSubmissions, integrity, recentRounds, submissionByHash, submissionsFo
 import {ASSET_KEYS, DEFAULT_ASSET, asset, type AssetKey} from "./data/assets.ts";
 import {METHODOLOGIES} from "./methodologies.ts";
 import {availableTransports} from "./llm.ts";
-import {verifyAll, verifyRound} from "./verifier.ts";
+import {settlements, verifyAll, verifyRound} from "./verifier.ts";
 
 const routes: Record<string, (url: URL) => unknown | Promise<unknown>> = {
   "/api/health": async () => {
@@ -253,6 +253,48 @@ const routes: Record<string, (url: URL) => unknown | Promise<unknown>> = {
               coefficientBps: r.agreement.coefficientBps,
             }
           : null,
+      })),
+    };
+  },
+
+  /**
+   * Every slash and reward the registry has made, from its own events.
+   *
+   * The answer to "did anyone actually lose anything". Chain-sourced, so it does not
+   * depend on this server having witnessed the rounds it reports.
+   */
+  "/api/settlements": async () => {
+    const {movements, byAgent} = await settlements();
+    const label = new Map(
+      AGENT_IDS.map((id) => {
+        try {
+          return [agentAddress(id).toLowerCase(), id as string];
+        } catch {
+          return [id as string, id as string];
+        }
+      }),
+    );
+    return {
+      chainId: CHAIN_ID,
+      agentRegistry: loadDeployment().agentRegistry,
+      source: "AgentSlashed and AgentRewarded events",
+      movements: movements.map((m) => ({
+        blockNumber: Number(m.blockNumber),
+        agent: m.agent,
+        agentId: label.get(m.agent.toLowerCase()) ?? null,
+        kind: m.kind,
+        amountWei: m.amount.toString(),
+        stakeAfterWei: m.stakeAfter.toString(),
+        reason: m.reason || null,
+      })),
+      byAgent: byAgent.map((a) => ({
+        agent: a.agent,
+        agentId: label.get(a.agent.toLowerCase()) ?? null,
+        slashes: a.slashes,
+        rewards: a.rewards,
+        slashedWei: a.slashed.toString(),
+        rewardedWei: a.rewarded.toString(),
+        netWei: a.net.toString(),
       })),
     };
   },
@@ -650,6 +692,16 @@ function openApiSpec() {
             "`symbol` is the gas asset; `stakeSymbol` is the bond asset. They are different " +
             "and conflating them misreports what an agent stands to lose.",
           responses: {"200": {description: "Manifest"}, "404": err},
+        },
+      },
+      "/api/settlements": {
+        get: {
+          summary: "Every slash and reward, read from AgentRegistry events",
+          description:
+            "The record of who lost what and when. Chain-sourced rather than read from " +
+            "this project's database, so it does not depend on this server having " +
+            "witnessed the rounds it reports. `netWei` is rewarded minus slashed.",
+          responses: {"200": {description: "Settlements"}},
         },
       },
       "/api/audit": {

@@ -18,6 +18,8 @@
  */
 import {formatEther, keccak256, parseEther, toHex, type Address} from "viem";
 
+import {privateKeyToAccount} from "viem/accounts";
+
 import {ABI, explorerAddress, explorerTx, publicClient, send, walletFor} from "./chain.ts";
 import {
   assetIdFor,
@@ -37,7 +39,7 @@ import {startKeeper} from "./keeper.ts";
 import {ensureRegistered} from "./agent.ts";
 import {METHODOLOGIES} from "./methodologies.ts";
 import {availableTransports} from "./llm.ts";
-import {chainLabel, verifyAll, verifyRound} from "./verifier.ts";
+import {chainLabel, settlements, verifyAll, verifyRound} from "./verifier.ts";
 import {ASSET_KEYS, DEFAULT_ASSET, asset, sharesOutstanding, type AssetKey} from "./data/assets.ts";
 import {backup, integrity, submissionByHash} from "./db.ts";
 
@@ -73,6 +75,12 @@ async function main() {
       return unstick();
     case "audit":
       return audit(args[0]);
+    case "doctor":
+      return doctor();
+    case "ledger":
+      return ledger();
+    case "redeem":
+      return redeem(args[0], args[1]);
     case "dispute":
       return dispute(args[0], args[1]);
     case "resolve":
@@ -95,6 +103,9 @@ async function main() {
           "  lending                exercise the lending market against the feed",
   "  unstick                clear wallets whose nonce is blocked by an unmined tx",
   "  audit [round]          recompute prices from chain logs alone (all rounds if omitted)",
+  "  doctor                 diagnose the whole stack and say what to fix",
+  "  ledger                 every slash and reward, from registry events",
+  "  redeem <agent> [amount]        burn an agent's $SWARM for real BOT at the fixed rate",
   "  dispute <round> [asset]        challenge a provisional price, posting the bond",
   "  resolve <round> <upheld|dismissed> [asset]  rule on an open dispute",
           "",
@@ -851,5 +862,330 @@ async function resolve(roundArg?: string, verdictArg?: string, assetArg?: string
     console.log(`  feed now serves ${usd(Number(formatEther(price)))}/share from round ${rid}\n`);
   } catch {
     console.log(`  feed reverts: nothing servable for ${key}\n`);
+  }
+}
+
+/**
+ * Burns an agent's unbonded $SWARM and pays out the BOT behind it.
+ *
+ * This is the half of the token design that had never been run. `$SWARM` is what an agent
+ * stakes and stands to lose, and the argument that losing it *matters* rests entirely on it
+ * being convertible to something real. `SwarmRedeemer` holds native BOT at an immutable
+ * rate and `redeem` burns before it pays, so the same tokens cannot be redeemed twice.
+ *
+ * Only unbonded balance can be redeemed — a posted bond lives in the registry, not in the
+ * agent's wallet, which is the whole point of posting it.
+ */
+async function redeem(agentArg?: string, amountArg?: string) {
+  const id = agentArg as AgentId;
+  if (!AGENT_IDS.includes(id)) {
+    throw new Error(`usage: redeem <${AGENT_IDS.join("|")}> [amount]`);
+  }
+
+  const pub = publicClient();
+  const d = loadDeployment();
+  const address = agentAddress(id);
+
+  const [held, rate, backing] = await Promise.all([
+    pub.readContract({address: d.swarmToken, abi: ABI.swarmToken, functionName: "balanceOf", args: [address]}) as Promise<bigint>,
+    pub.readContract({address: d.swarmRedeemer, abi: ABI.swarmRedeemer, functionName: "rateWeiPerToken"}) as Promise<bigint>,
+    pub.getBalance({address: d.swarmRedeemer}),
+  ]);
+
+  const amount = amountArg ? parseEther(amountArg) : held;
+  if (amount === 0n) throw new Error(`${id} holds no unbonded SWARM to redeem`);
+  if (amount > held) {
+    throw new Error(
+      `${id} holds ${formatEther(held)} unbonded SWARM, cannot redeem ${formatEther(amount)}. ` +
+        `A posted bond sits in the registry, not the wallet — unbond it first if that is what you meant.`,
+    );
+  }
+
+  const owed = (await pub.readContract({
+    address: d.swarmRedeemer,
+    abi: ABI.swarmRedeemer,
+    functionName: "quote",
+    args: [amount],
+  })) as bigint;
+
+  console.log(`\nredeeming ${formatEther(amount)} SWARM for ${id}`);
+  console.log(`  rate       ${formatEther(rate)} ${sym()} per SWARM`);
+  console.log(`  owed       ${formatEther(owed)} ${sym()}`);
+  console.log(`  backing    ${formatEther(backing)} ${sym()} held by the redeemer`);
+
+  if (owed > backing) {
+    throw new Error(
+      `The redeemer holds ${formatEther(backing)} ${sym()} and this would owe ${formatEther(owed)}. ` +
+        `It refuses rather than partially filling — fund it first.`,
+    );
+  }
+
+  const before = await pub.getBalance({address});
+
+  // burnFrom needs an allowance, so this is genuinely two transactions.
+  console.log(`\n  approving…`);
+  const approve = await send(agentKey(id), {
+    address: d.swarmToken,
+    abi: ABI.swarmToken,
+    functionName: "approve",
+    args: [d.swarmRedeemer, amount],
+  });
+  console.log(`  approved   ${explorerTx(approve.hash)}`);
+
+  console.log(`  redeeming…`);
+  const receipt = await send(agentKey(id), {
+    address: d.swarmRedeemer,
+    abi: ABI.swarmRedeemer,
+    functionName: "redeem",
+    args: [amount],
+  });
+  console.log(`  redeemed   ${explorerTx(receipt.hash)}`);
+
+  const [after, heldAfter, supply] = await Promise.all([
+    pub.getBalance({address}),
+    pub.readContract({address: d.swarmToken, abi: ABI.swarmToken, functionName: "balanceOf", args: [address]}) as Promise<bigint>,
+    pub.readContract({address: d.swarmToken, abi: ABI.swarmToken, functionName: "totalSupply"}) as Promise<bigint>,
+  ]);
+
+  // Gas comes out of the same balance, so the delta is not exactly `owed` — reporting both
+  // rather than the difference, which would look like the rate was wrong.
+  console.log(`\n  ${id} SWARM   ${formatEther(held)} -> ${formatEther(heldAfter)} (burned)`);
+  console.log(`  ${id} ${sym().padEnd(6)} ${formatEther(before)} -> ${formatEther(after)} (payout minus gas)`);
+  console.log(`  SWARM supply now ${formatEther(supply)}\n`);
+}
+
+/** Every stake movement the registry has made, read from its own events. */
+async function ledger() {
+  const {movements, byAgent} = await settlements();
+  if (movements.length === 0) {
+    console.log("\nno slashes or rewards recorded on this deployment yet\n");
+    return;
+  }
+
+  const label = new Map(AGENT_IDS.map((id) => [agentAddress(id).toLowerCase(), id as string]));
+  const name = (a: string) => label.get(a.toLowerCase()) ?? `${a.slice(0, 10)}…`;
+
+  console.log(`\nsettlement ledger — ${movements.length} movements on ${chainLabel()}\n`);
+  for (const m of movements.slice(-20)) {
+    const sign = m.kind === "slash" ? "-" : "+";
+    console.log(
+      `  block ${String(m.blockNumber).padStart(9)}  ${name(m.agent).padEnd(7)} ` +
+        `${sign}${formatEther(m.amount).padStart(22)} SWARM  -> ${formatEther(m.stakeAfter).padStart(8)} bonded` +
+        `${m.reason ? `  (${m.reason})` : ""}`,
+    );
+  }
+  if (movements.length > 20) console.log(`  … ${movements.length - 20} earlier movements omitted`);
+
+  console.log(`\nlifetime, per agent\n`);
+  for (const a of byAgent) {
+    const net = Number(formatEther(a.net));
+    console.log(
+      `  ${name(a.agent).padEnd(7)} ${String(a.slashes).padStart(3)} slashes ` +
+        `${String(a.rewards).padStart(3)} rewards  ` +
+        `slashed ${formatEther(a.slashed).slice(0, 10).padStart(11)}  ` +
+        `rewarded ${formatEther(a.rewarded).slice(0, 10).padStart(11)}  ` +
+        `net ${net >= 0 ? "+" : ""}${net.toFixed(6)} SWARM`,
+    );
+  }
+
+  const slashed = byAgent.reduce((s2, a) => s2 + a.slashed, 0n);
+  const rewarded = byAgent.reduce((s2, a) => s2 + a.rewarded, 0n);
+  console.log(
+    `\n  ${formatEther(slashed)} SWARM slashed, ${formatEther(rewarded)} redistributed as rewards\n`,
+  );
+}
+
+/**
+ * Diagnoses everything a round needs, and says what to do about whatever is missing.
+ *
+ * Every other command assumes the setup is sound and fails at the first thing that is not.
+ * That is fine for an operator who built the deployment and miserable for anyone else: the
+ * failure arrives four minutes into a round, as a revert, from whichever check happened to
+ * run first. This runs the checks in dependency order and reports all of them, so one pass
+ * produces the whole list of what to fix rather than the first item on it.
+ *
+ * Exits non-zero if anything would block a round, so it also works as a gate in a script.
+ */
+async function doctor() {
+  type Check = {label: string; ok: boolean; detail: string; fix?: string; fatal: boolean};
+  const checks: Check[] = [];
+  const add = (c: Check) => checks.push(c);
+
+  const n = network();
+  console.log(`\nSwarmNAV doctor — ${n.name} (chain ${CHAIN_ID})\n`);
+
+  // 1. RPC. Everything else depends on it, so a failure here short-circuits the rest.
+  let blockNumber: bigint | null = null;
+  try {
+    blockNumber = await publicClient().getBlockNumber();
+    add({label: "RPC", ok: true, detail: `${n.rpc} at block ${blockNumber}`, fatal: true});
+  } catch (err) {
+    add({
+      label: "RPC",
+      ok: false,
+      detail: err instanceof Error ? err.message.split("\n")[0] : String(err),
+      fix: `Check ${n.rpc} is reachable.`,
+      fatal: true,
+    });
+    report(checks);
+    return;
+  }
+
+  // 2. Inference. A round without it produces nothing, and this is the check most likely
+  //    to fail on someone else's machine.
+  const transports = await availableTransports();
+  add({
+    label: "Inference",
+    ok: transports.length > 0,
+    detail: transports.length > 0 ? transports.join(", ") : "no transport available",
+    fix: "Set ANTHROPIC_API_KEY, or install the Claude CLI and sign in.",
+    fatal: true,
+  });
+
+  // 3. Deployment manifest.
+  if (!isDeployed()) {
+    add({
+      label: "Deployment",
+      ok: false,
+      detail: `no manifest for chain ${CHAIN_ID}`,
+      fix: "cd contracts && forge script script/Deploy.s.sol --rpc-url bot_testnet --broadcast",
+      fatal: true,
+    });
+    report(checks);
+    return;
+  }
+  const d = loadDeployment();
+  add({label: "Deployment", ok: true, detail: `${Object.keys(d.assets ?? {}).length || 1} asset(s) registered`, fatal: true});
+
+  const pub = publicClient();
+
+  // 4. Contracts actually have code. A manifest pointing at an empty address is the
+  //    failure mode after redeploying to a fresh chain with a stale file.
+  const named: [string, Address | undefined][] = [
+    ["ConsensusRound", d.consensusRound],
+    ["AgentRegistry", d.agentRegistry],
+    ["PriceFeed", d.priceFeed],
+    ["SwarmToken", d.swarmToken],
+    ["SwarmRedeemer", d.swarmRedeemer],
+  ];
+  const missing: string[] = [];
+  for (const [label, addr] of named) {
+    if (!addr) {
+      missing.push(`${label} (absent from manifest)`);
+      continue;
+    }
+    const code = await pub.getCode({address: addr});
+    if (!code || code === "0x") missing.push(`${label} at ${addr}`);
+  }
+  add({
+    label: "Contracts",
+    ok: missing.length === 0,
+    detail: missing.length === 0 ? `${named.length} contracts have code` : `no code at: ${missing.join(", ")}`,
+    fix: "The manifest points at addresses with no code. Redeploy, or fix contracts/deployments/.",
+    fatal: true,
+  });
+
+  // 5. Wallets: gas, bond, and a clear nonce. These are the three ways a round dies late.
+  const minStake = (await pub.readContract({
+    address: d.agentRegistry,
+    abi: ABI.agentRegistry,
+    functionName: "minStake",
+  })) as bigint;
+  const gasPrice = await pub.getGasPrice();
+  const floor = gasPrice * 400_000n;
+
+  const shortGas: string[] = [];
+  const shortBond: string[] = [];
+  const blocked: string[] = [];
+
+  for (const id of AGENT_IDS) {
+    const addr = agentAddress(id);
+    const [bal, agent, latest, pending] = await Promise.all([
+      pub.getBalance({address: addr}),
+      pub.readContract({address: d.agentRegistry, abi: ABI.agentRegistry, functionName: "getAgent", args: [addr]}) as Promise<{stake: bigint}>,
+      pub.getTransactionCount({address: addr}),
+      pub.getTransactionCount({address: addr, blockTag: "pending"}),
+    ]);
+    if (bal < floor) shortGas.push(`${id} (${Number(formatEther(bal)).toFixed(4)})`);
+    if (agent.stake < minStake) shortBond.push(`${id} (${formatEther(agent.stake)})`);
+    if (pending > latest) blocked.push(`${id} (${pending - latest} queued)`);
+  }
+
+  const deployerAddress = privateKeyToAccount(deployerKey()).address;
+  const depBal = await pub.getBalance({address: deployerAddress});
+
+  add({
+    label: "Gas",
+    ok: shortGas.length === 0 && depBal >= gasPrice * 600_000n,
+    detail:
+      shortGas.length === 0
+        ? `all agents above ${formatEther(floor)} ${sym()}, deployer holds ${Number(formatEther(depBal)).toFixed(4)}`
+        : `short: ${shortGas.join(", ")}`,
+    fix: "node src/cli.ts fund",
+    fatal: true,
+  });
+
+  add({
+    label: "Bonds",
+    ok: shortBond.length === 0,
+    detail: shortBond.length === 0 ? `all agents bonded at or above ${formatEther(minStake)} SWARM` : `short: ${shortBond.join(", ")}`,
+    fix: "node src/cli.ts mint && node src/cli.ts register",
+    fatal: true,
+  });
+
+  add({
+    label: "Nonces",
+    ok: blocked.length === 0,
+    detail: blocked.length === 0 ? "no wallet has an unmined transaction" : `blocked: ${blocked.join(", ")}`,
+    fix: "node src/cli.ts unstick",
+    fatal: true,
+  });
+
+  // 6. Provenance database.
+  const db = integrity();
+  add({
+    label: "Database",
+    ok: db.ok,
+    detail: `${db.message}, schema v${db.schemaVersion}, ${db.submissions} submissions across ${db.rounds} rounds`,
+    fix: "Restore from a backup; the file is corrupt.",
+    fatal: false,
+  });
+
+  // 7. Whether the feed is currently serving anything. Not fatal — a fresh deployment
+  //    legitimately has no price yet, and saying so beats implying breakage.
+  const servable: string[] = [];
+  const silent: string[] = [];
+  for (const key of deployedAssetKeys()) {
+    try {
+      await pub.readContract({address: d.priceFeed, abi: ABI.priceFeed, functionName: "latestPrice", args: [assetIdFor(key)]});
+      servable.push(key);
+    } catch {
+      silent.push(key);
+    }
+  }
+  add({
+    label: "Feed",
+    ok: true,
+    detail:
+      servable.length > 0
+        ? `serving ${servable.join(", ")}${silent.length ? `; nothing yet for ${silent.join(", ")}` : ""}`
+        : "no asset has a servable price yet — run a round",
+    fatal: false,
+  });
+
+  report(checks);
+
+  function report(list: Check[]) {
+    for (const c of list) {
+      console.log(`  ${c.ok ? "ok  " : "FAIL"}  ${c.label.padEnd(12)} ${c.detail}`);
+      if (!c.ok && c.fix) console.log(`        ${" ".repeat(12)} fix: ${c.fix}`);
+    }
+    const blocking = list.filter((c) => !c.ok && c.fatal);
+    console.log(
+      blocking.length === 0
+        ? `\n  ready to run a round\n`
+        : `\n  ${blocking.length} problem(s) would stop a round\n`,
+    );
+    if (blocking.length > 0) process.exitCode = 1;
   }
 }

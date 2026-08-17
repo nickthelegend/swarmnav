@@ -27,6 +27,12 @@ const REVEALED = parseAbiItem(
 const FINALIZED = parseAbiItem(
   "event RoundFinalized(uint256 indexed roundId, bytes32 indexed assetId, uint256 rawMedian, uint256 finalPrice, uint256 revealCount, uint256 totalWeight)",
 );
+const SLASHED = parseAbiItem(
+  "event AgentSlashed(address indexed agent, uint256 amount, uint256 remainingStake, string reason)",
+);
+const REWARDED = parseAbiItem(
+  "event AgentRewarded(address indexed agent, uint256 amount, uint256 newStake)",
+);
 const POSTED = parseAbiItem(
   "event PricePosted(bytes32 indexed assetId, uint256 indexed roundId, uint256 price, uint64 maturesAt)",
 );
@@ -283,4 +289,93 @@ export async function verifyAll(limit = 50): Promise<VerificationResult[]> {
 
 export function chainLabel(): string {
   return `chain ${CHAIN_ID}`;
+}
+
+/* ============================================================ settlement ledger */
+
+export interface Settlement {
+  blockNumber: bigint;
+  agent: Address;
+  kind: "slash" | "reward";
+  /** Always positive; `kind` carries the direction. */
+  amount: bigint;
+  /** Stake the registry recorded immediately after this movement. */
+  stakeAfter: bigint;
+  /** The contract's own reason string. Empty for rewards, which need none. */
+  reason: string;
+}
+
+export interface AgentLedger {
+  agent: Address;
+  slashes: number;
+  rewards: number;
+  slashed: bigint;
+  rewarded: bigint;
+  /** rewarded − slashed. Negative means the agent has lost money bonding here. */
+  net: bigint;
+}
+
+/**
+ * Every stake movement the registry has ever made, from its own events.
+ *
+ * The dashboard shows where each agent stands *now*; this is the record of how the
+ * position was reached, and it is the answer to the sharpest question about a staked
+ * oracle — did anybody actually lose anything, or is the slashing decorative?
+ *
+ * Sourced from `AgentSlashed` and `AgentRewarded` rather than from this project's own
+ * database, for the same reason as the price verifier: a ledger that agrees with the
+ * software that wrote it proves nothing.
+ */
+export async function settlements(): Promise<{movements: Settlement[]; byAgent: AgentLedger[]}> {
+  const pub = publicClient();
+  const d = loadDeployment();
+
+  const [slashLogs, rewardLogs] = await Promise.all([
+    pub.getLogs({address: d.agentRegistry as Address, event: SLASHED, fromBlock: 0n, toBlock: "latest"}),
+    pub.getLogs({address: d.agentRegistry as Address, event: REWARDED, fromBlock: 0n, toBlock: "latest"}),
+  ]);
+
+  const movements: Settlement[] = [
+    ...slashLogs.map((l) => {
+      const a = l.args as {agent: Address; amount: bigint; remainingStake: bigint; reason: string};
+      return {
+        blockNumber: l.blockNumber ?? 0n,
+        agent: a.agent,
+        kind: "slash" as const,
+        amount: a.amount,
+        stakeAfter: a.remainingStake,
+        reason: a.reason,
+      };
+    }),
+    ...rewardLogs.map((l) => {
+      const a = l.args as {agent: Address; amount: bigint; newStake: bigint};
+      return {
+        blockNumber: l.blockNumber ?? 0n,
+        agent: a.agent,
+        kind: "reward" as const,
+        amount: a.amount,
+        stakeAfter: a.newStake,
+        reason: "",
+      };
+    }),
+  ].sort((x, y) => (x.blockNumber < y.blockNumber ? -1 : x.blockNumber > y.blockNumber ? 1 : 0));
+
+  const totals = new Map<string, AgentLedger>();
+  for (const m of movements) {
+    const key = m.agent.toLowerCase();
+    const cur =
+      totals.get(key) ??
+      {agent: m.agent, slashes: 0, rewards: 0, slashed: 0n, rewarded: 0n, net: 0n};
+    if (m.kind === "slash") {
+      cur.slashes += 1;
+      cur.slashed += m.amount;
+    } else {
+      cur.rewards += 1;
+      cur.rewarded += m.amount;
+    }
+    cur.net = cur.rewarded - cur.slashed;
+    totals.set(key, cur);
+  }
+
+  return {movements, byAgent: [...totals.values()].sort((a, b) => (a.net < b.net ? -1 : 1))};
 }

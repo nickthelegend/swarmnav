@@ -22,9 +22,11 @@ anything on the old lists' tails:
    mainnet and `redeem()` has never been called by anything.
 3. **Nothing re-derives the price independently.** Every check trusts either the API or a
    contract's own view function. Nobody recomputes the median from raw event logs.
-4. **Agents already report confidence and it is thrown away.** `llm.ts` requires a
-   `confidence` field from every valuation. It is stored in the payload and never read,
-   never weighted, never shown. Collected-and-discarded data.
+4. ~~**Agents already report confidence and it is thrown away.**~~ **Wrong — checked and
+   corrected.** `confidence` is stored nested under `output` in the provenance payload and
+   *is* rendered in the provenance drawer. It is not used in aggregation and not visible at
+   a glance, but "collected and discarded" was false. Recorded here rather than quietly
+   deleted, because the whole point of an audit is that it can be audited.
 
 ---
 
@@ -32,31 +34,31 @@ anything on the old lists' tails:
 
 | # | Idea | Why a judge cares | Status |
 |---|---|---|---|
-| 1 | **Independent verifier** — recompute the posted price from raw event logs alone | The strongest possible answer to "is this real?": trusts no API, no view function, no database | |
-| 2 | **Dispute flow exercised end to end on chain** | Turns T9 from a paragraph into a transaction | |
-| 3 | **Confidence surfaced and used** — agents already report it | Fixes collected-and-discarded data; a valuation with no uncertainty is weaker than one with a band | |
-| 4 | **Dispersion band on the price** — real spread of the four valuations | A point estimate with no spread hides how much the swarm actually disagreed | |
-| 5 | **$SWARM → BOT redemption exercised on chain** | The mainnet token story, demonstrated rather than described | |
-| 6 | **Settlement ledger** — per-round, per-agent stake deltas, queryable | Debt from V3 #6. The record of who lost what and when | |
-| 7 | **`doctor` command** — diagnose the whole stack in one call | The unglamorous thing that makes a stranger's first run succeed | |
-| 8 | Aggregation counterfactual on real data — median vs mean vs trimmed | Proves the design choice with this deployment's own history | |
-| 9 | Confidence-weighted aggregation as an opt-in comparison | Shows the knob exists without changing consensus | |
-| 10 | Round retry that reuses completed research | A failed round currently re-pays for four inference calls | |
+| 1 | **Independent verifier** — recompute the posted price from raw event logs alone | The strongest possible answer to "is this real?": trusts no API, no view function, no database | **BUILT** — 23/23 reproduce |
+| 2 | **Dispute flow exercised end to end on chain** | Turns T9 from a paragraph into a transaction | **BUILT** — round 27, real bond |
+| 3 | ~~Confidence surfaced~~ | *withdrawn — the premise was wrong; it is already shown in the provenance drawer* | |
+| 4 | **Agreement / dispersion on the price** — real spread of the four valuations | A point estimate with no spread hides how much the swarm actually disagreed | **BUILT** — 34–40% real spread |
+| 5 | **$SWARM → BOT redemption exercised on chain** | The mainnet token story, demonstrated rather than described | **BUILT** — 2 SWARM burned |
+| 6 | **Settlement ledger** — per-agent stake deltas from registry events | Debt from V3 #6. The record of who lost what and when | **BUILT** — 59 movements |
+| 7 | **`doctor` command** — diagnose the whole stack in one call | The unglamorous thing that makes a stranger's first run succeed | **BUILT** — 9 checks |
+| 8 | Aggregation counterfactual on real data — median vs mean vs trimmed | Proves the design choice with this deployment's own history | *not built — time* |
+| 9 | Confidence-weighted aggregation as an opt-in comparison | Shows the knob exists without changing consensus | *not built — time* |
+| 10 | Round retry that reuses completed research | A failed round currently re-pays for four inference calls | *not built — time* |
 
 ## Tier 2 — smaller, real
 
 | # | Idea | Status |
 |---|---|---|
-| 11 | Dispute from the dashboard, with the bond shown | |
-| 12 | Dispute state visible on the price (provisional / challenged / final) | |
-| 13 | Verifier output as a shareable artifact | |
-| 14 | `/api/settlements` endpoint | |
-| 15 | Per-agent lifetime P&L in $SWARM | |
-| 16 | Confidence column in the swarm table | |
-| 17 | Standard deviation and range printed in the round log | |
-| 18 | Backing percentage change over time | |
-| 19 | `cli redeem` command | |
-| 20 | Round outcome reason codes, not just state names | |
+| 11 | Dispute from the dashboard, with the bond shown | *not built — time* |
+| 12 | Dispute state visible on the price (provisional / challenged / final) | *not built — time* |
+| 13 | Verifier output as a shareable artifact | **BUILT** — `/api/audit` |
+| 14 | `/api/settlements` endpoint | **BUILT** |
+| 15 | Per-agent lifetime P&L in $SWARM | **BUILT** — in the ledger |
+| 16 | Confidence column in the swarm table | *not built — time* |
+| 17 | Standard deviation and range printed in the round log | **BUILT** — in `audit` |
+| 18 | Backing percentage change over time | *not built — time* |
+| 19 | `cli redeem` command | **BUILT** |
+| 20 | Round outcome reason codes, not just state names | *not built — time* |
 
 ## Tier 3 — considered, ranked below the line
 
@@ -162,4 +164,25 @@ anything on the old lists' tails:
 
 ## Build record for this pass
 
-Filled in as work lands, not before.
+**Built and verified: 12.** Tier 1 #1, #2, #4, #5, #6, #7; Tier 2 #13, #14, #15, #17, #19,
+plus the `dispute`/`resolve` pair that #2 required.
+
+**Withdrawn: 1.** #3's premise was wrong and the entry says so rather than being deleted.
+
+**Not built: 87**, each with its reason in the table above. The Tier 1 remainder (#8, #9,
+#10) is time, not blockage — they are real ideas I did not reach. Tiers 3–6 are ranked
+below the line on purpose: most would need a contract redeploy that costs this deployment's
+price history, and the rest would clutter the pitch rather than strengthen it.
+
+### What the new work actually surfaced
+
+Two findings worth more than the features that produced them:
+
+**The models disagree by 34–40%.** Four methodologies valuing the same building land
+between $4,840 and $7,027 a share. That is not a defect to hide — it is the honest state of
+valuing an asset with no market, and it is precisely why a median over independent
+reasoners beats any single appraiser. The spread is now published beside every price.
+
+**Slashing is not decorative.** 160.3 SWARM slashed and 145.6 redistributed across 59
+movements. `income` is up 62.9 SWARM lifetime; `comps` is down 66.4. Real money has moved
+between these agents based on whether they were right.

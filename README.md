@@ -70,6 +70,43 @@ recorded in [IDEAS-V2.md](IDEAS-V2.md) rather than filled with a made-up number.
 
 ---
 
+## Don't trust this, check it
+
+Every other check in this repo asks something to vouch for itself. `getRound` is the
+contract reporting its own arithmetic. The API is this project's own server. The provenance
+database is a file this project writes. All three could agree and still be wrong together.
+
+```bash
+cd agents && node src/cli.ts audit
+```
+
+That reads the `Revealed` logs — the prices and weights the agents actually put on chain —
+runs an independent weighted median written from the definition rather than ported from the
+Solidity, and checks the answer against `RoundFinalized` and `PricePosted`. It calls no view
+function that aggregates, opens no database, and asks no API. Every posted price on this
+deployment reproduces exactly, and the two rounds the deviation cap clamped are identified
+as clamped.
+
+**How much the models actually disagree.** The same command reports the spread, because a
+consensus price published without it hides the most useful thing the round knows:
+
+```
+OK   round  27  4 reveals  median $5,923.77
+     spread $4,840.02–$7,026.89  36.9% of median  sigma 13.6%
+```
+
+Four methodologies valuing the same building land 34–40% apart. That is not a defect being
+confessed — it is the honest state of valuing an asset with no market, and it is the entire
+argument for a median over independent reasoners rather than one appraiser's number. The
+spread is published beside every price for the same reason.
+
+**Did anyone actually lose anything.** `node src/cli.ts ledger` reads `AgentSlashed` and
+`AgentRewarded` straight from the registry: 160.3 SWARM slashed and 145.6 redistributed
+across 59 movements, `income` up 62.9 lifetime and `comps` down 66.4. The slashing is not
+decorative.
+
+---
+
 ## The problem
 
 Chainlink, Pyth and RedStone are excellent at what they do: an asset trades continuously
@@ -162,6 +199,12 @@ node src/cli.ts lending           # exercise the vault against the live feed
 node src/cli.ts verify <hash>     # recompute one submission's provenance hash
 node src/cli.ts backup            # safe copy of the provenance database
 node src/cli.ts check             # verify the database and report what it holds
+node src/cli.ts doctor            # diagnose the whole stack, say what to fix
+node src/cli.ts audit             # recompute every price from chain logs alone
+node src/cli.ts ledger            # every slash and reward, from registry events
+node src/cli.ts dispute 27        # challenge a provisional price, posting the bond
+node src/cli.ts resolve 27 dismissed   # rule on it
+node src/cli.ts redeem comps 2    # burn $SWARM for real BOT
 node src/cli.ts unstick           # clear a wallet whose nonce is blocked
 ```
 
@@ -188,6 +231,8 @@ pre-flight refuses to start if either is short, and names which one.
 | `POST` | `/api/keeper/start` | start the keeper; body `{"intervalSeconds": 600}` |
 | `POST` | `/api/keeper/stop` | stop it after the round in flight finishes |
 | `GET` | `/api/round/{id}/export` | one round as a self-contained auditable record |
+| `GET` | `/api/audit` | every price recomputed from chain logs, with swarm disagreement |
+| `GET` | `/api/settlements` | every slash and reward, from registry events |
 | `GET` | `/api/openapi.json` | this table, machine-readable (OpenAPI 3.1) |
 
 The dashboard reads every *consensus* figure — prices, stakes, reputation, slashes —
