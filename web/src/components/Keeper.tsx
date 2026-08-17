@@ -84,6 +84,12 @@ export function Keeper({health, onRefresh}: {health: Health; onRefresh: () => vo
             </span>
           </div>
           <div className="stat">
+            <span className="stat-label">Next asset</span>
+            <span className="stat-value" style={{fontSize: "var(--fs-md)"}}>
+              {server.running ? (server.nextAsset ?? "—") : "—"}
+            </span>
+          </div>
+          <div className="stat">
             <span className="stat-label">Interval</span>
             <span className="stat-value num">
               {server.running ? `${server.intervalSeconds}s` : "—"}
@@ -160,9 +166,18 @@ export function Keeper({health, onRefresh}: {health: Health; onRefresh: () => vo
         </div>
 
         <p className="prose faint tiny" style={{marginTop: "var(--row-half)", marginBottom: 0}}>
-          {server.running
-            ? "Rounds run one after another with no human involved. The same process runs from the CLI as `node src/cli.ts keeper`, which is what an operator would actually use in production — this control exists so the behaviour is visible, not because a browser is the right place to run it."
-            : "An oracle that only updates when someone presses a button is a demo. Start the keeper and the price maintains itself."}
+          {server.running ? (
+            <>
+              {server.assets.length > 1 &&
+                `Rotating across ${server.assets.length} assets, one round each. `}
+              Rounds run one after another with no human involved. The same process runs from the
+              CLI as <span className="mono">node src/cli.ts keeper</span>, which is what an operator
+              would actually use in production — this control exists so the behaviour is visible,
+              not because a browser is the right place to run it.
+            </>
+          ) : (
+            "An oracle that only updates when someone presses a button is a demo. Start the keeper and the price maintains itself."
+          )}
         </p>
       </div>
     </section>

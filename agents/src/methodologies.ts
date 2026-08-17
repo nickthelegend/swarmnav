@@ -11,11 +11,13 @@
  * (income, sales comparison, cost), plus a forward-looking DCF anchored to the live
  * risk-free rate.
  */
-import {dossier, PROPERTY, SHARES_OUTSTANDING, type Corruption} from "./data/property.ts";
+import {asset, dossier, sharesOutstanding, type AssetKey, type Corruption} from "./data/assets.ts";
 import {fetchTreasuryYields, type TreasuryYields} from "./data/marketData.ts";
 import type {AgentId} from "./config.ts";
 
 export interface MethodologyContext {
+  /** Which asset this round is pricing. Every prompt is built from it. */
+  assetKey: AssetKey;
   /** Live yield curve — only fetched for methodologies that actually use it. */
   treasury?: TreasuryYields;
   /**
@@ -95,6 +97,7 @@ You do NOT have comparable sales data. Do not speculate about it.`,
     buildPrompt: (ctx) =>
       [
         dossier(
+          ctx.assetKey,
           {lease: true, financials: true, market: true, physical: true},
           ctx.corruptedFeed ? CORRUPTION_BY_AGENT.income : null,
         ),
@@ -127,10 +130,11 @@ You do NOT have the rent roll or operating statement. Do not speculate about inc
     buildPrompt: (ctx) =>
       [
         dossier(
+          ctx.assetKey,
           {physical: true, comparables: true, market: true},
           ctx.corruptedFeed ? CORRUPTION_BY_AGENT.comps : null,
         ),
-        `\nSUBJECT OCCUPANCY: ${PROPERTY.lease.occupancyPct}%`,
+        `\nSUBJECT OCCUPANCY: ${asset(ctx.assetKey).property.lease.occupancyPct}%`,
         `\nValue this property using the sales comparison approach.`,
       ].join("\n"),
   },
@@ -162,6 +166,7 @@ You do NOT have comparable sales or the rent roll.`,
     buildPrompt: (ctx) =>
       [
         dossier(
+          ctx.assetKey,
           {physical: true, costBasis: true, market: true},
           ctx.corruptedFeed ? CORRUPTION_BY_AGENT.cost : null,
         ),
@@ -196,6 +201,7 @@ The Treasury yield below is live market data fetched today. Use it exactly as gi
       if (!ctx.treasury) throw new Error("macro methodology requires live Treasury data");
       return [
         dossier(
+          ctx.assetKey,
           {financials: true, lease: true, market: true, physical: true},
           ctx.corruptedFeed ? CORRUPTION_BY_AGENT.macro : null,
         ),
@@ -210,8 +216,12 @@ The Treasury yield below is live market data fetched today. Use it exactly as gi
 };
 
 /** Fetches whatever live inputs the given methodologies need. */
-export async function buildContext(ids: AgentId[], corruptedFeed = false): Promise<MethodologyContext> {
-  const ctx: MethodologyContext = {corruptedFeed};
+export async function buildContext(
+  ids: AgentId[],
+  assetKey: AssetKey,
+  corruptedFeed = false,
+): Promise<MethodologyContext> {
+  const ctx: MethodologyContext = {assetKey, corruptedFeed};
   if (ids.some((id) => METHODOLOGIES[id].needsTreasury)) {
     ctx.treasury = await fetchTreasuryYields();
   }
@@ -219,8 +229,10 @@ export async function buildContext(ids: AgentId[], corruptedFeed = false): Promi
 }
 
 /** Converts a whole-property valuation into the per-share price posted on chain. */
-export function toPerSharePriceWei(valuationUsd: number): bigint {
-  const perShare = valuationUsd / SHARES_OUTSTANDING;
+export function toPerSharePriceWei(valuationUsd: number, assetKey: AssetKey): bigint {
+  // Per-asset denominator: the two assets are capitalised differently, and dividing by
+  // the wrong share count is wrong by exactly that ratio.
+  const perShare = valuationUsd / sharesOutstanding(assetKey);
   // 18 decimals, rounded to the nearest wei via a fixed-point string to avoid
   // float artefacts creeping into an on-chain price.
   return BigInt(Math.round(perShare * 1e6)) * 10n ** 12n;

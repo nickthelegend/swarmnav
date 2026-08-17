@@ -11,6 +11,7 @@
  */
 import {runRound, type RoundEvent} from "./orchestrator.ts";
 import type {AgentId} from "./config.ts";
+import type {AssetKey} from "./data/assets.ts";
 
 export interface RunRecord {
   runId: string;
@@ -18,6 +19,7 @@ export interface RunRecord {
   finishedAt?: string;
   status: "running" | "done" | "failed";
   rogueAgents: AgentId[];
+  assetKey?: AssetKey;
   events: RoundEvent[];
   error?: string;
 }
@@ -71,7 +73,7 @@ export class RoundAlreadyRunning extends Error {
  * Starts a round in the background and returns immediately with its id.
  * Progress arrives via `subscribe`; the full transcript stays on the record.
  */
-export function startRound(opts: {rogueAgents?: AgentId[]} = {}): RunRecord {
+export function startRound(opts: {rogueAgents?: AgentId[]; assetKey?: AssetKey} = {}): RunRecord {
   if (current) throw new RoundAlreadyRunning(current.runId);
 
   const record: RunRecord = {
@@ -79,11 +81,12 @@ export function startRound(opts: {rogueAgents?: AgentId[]} = {}): RunRecord {
     startedAt: new Date().toISOString(),
     status: "running",
     rogueAgents: opts.rogueAgents ?? [],
+    assetKey: opts.assetKey,
     events: [],
   };
   current = record;
 
-  void runRound({rogueAgents: opts.rogueAgents, onEvent: publish})
+  void runRound({rogueAgents: opts.rogueAgents, assetKey: opts.assetKey, onEvent: publish})
     .then(() => {
       record.status = "done";
     })

@@ -10,7 +10,20 @@ import type {Address, Hex} from "viem";
 
 const BASE = import.meta.env.VITE_API_URL ?? "http://localhost:8787";
 
+export interface AssetSummary {
+  key: string;
+  assetId: Hex;
+  description: string;
+  name: string | null;
+  assetClass: string | null;
+  sharesOutstanding: number | null;
+  aggregator?: Address;
+  /** False when the chain knows the asset but the agent layer has no dossier for it. */
+  priceable: boolean;
+}
+
 export interface Deployment {
+  assets?: Record<string, {assetId: Hex; description: string; aggregator?: Address}>;
   chainId: number;
   deployer: Address;
   priceFeed: Address;
@@ -89,6 +102,8 @@ export interface KeeperState {
   running: boolean;
   startedAt: string | null;
   intervalSeconds: number;
+  nextAsset: string | null;
+  assets: string[];
   roundsCompleted: number;
   roundsFailed: number;
   consecutiveFailures: number;
@@ -123,7 +138,8 @@ async function get<T>(path: string): Promise<T> {
 export const api = {
   health: () => get<Health>("/api/health"),
   deployment: () => get<Deployment>("/api/deployment"),
-  asset: () => get<AssetInfo>("/api/asset"),
+  asset: (key?: string) => get<AssetInfo>(key ? `/api/asset?id=${encodeURIComponent(key)}` : "/api/asset"),
+  assets: () => get<AssetSummary[]>("/api/assets"),
   provenance: (hash: string) => get<Provenance>(`/api/provenance?hash=${hash}`),
 };
 

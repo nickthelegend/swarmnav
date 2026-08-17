@@ -69,7 +69,15 @@ export interface Deployment {
   swarmToken: `0x${string}`;
   swarmRedeemer: `0x${string}`;
   aggregatorV3?: `0x${string}`;
+  /** Legacy single-asset field. Still written, still the default asset. */
   assetId: `0x${string}`;
+  /**
+   * Every asset this deployment prices, keyed by the agent-layer handle.
+   *
+   * Optional because a deployment made before multi-asset existed has only the field
+   * above; `assetIdFor` falls back to it rather than breaking on an older manifest.
+   */
+  assets?: Record<string, {assetId: `0x${string}`; description: string; aggregator?: `0x${string}`}>;
   assetDescription: string;
   minStake: number;
   commitWindow: number;
@@ -128,3 +136,27 @@ export function agentAddress(id: AgentId): `0x${string}` {
 
 export const DB_PATH = process.env.SWARMNAV_DB ?? join(HERE, "..", "data", "swarmnav.db");
 export const API_PORT = Number(process.env.SWARMNAV_API_PORT ?? 8787);
+
+
+/**
+ * The on-chain id for an asset handle.
+ *
+ * Falls back to the legacy single-asset field when the manifest predates multi-asset, so
+ * an older deployment keeps working rather than failing on a missing key.
+ */
+export function assetIdFor(key: string): `0x${string}` {
+  const d = loadDeployment();
+  const entry = d.assets?.[key];
+  if (entry) return entry.assetId;
+  if (key === "austin" || !d.assets) return d.assetId;
+  throw new Error(
+    `asset "${key}" is not in the deployment manifest for chain ${CHAIN_ID}. ` +
+      `Known: ${Object.keys(d.assets ?? {}).join(", ") || "(legacy single-asset manifest)"}`,
+  );
+}
+
+/** Asset handles this deployment actually knows about. */
+export function deployedAssetKeys(): string[] {
+  const d = loadDeployment();
+  return d.assets ? Object.keys(d.assets) : ["austin"];
+}

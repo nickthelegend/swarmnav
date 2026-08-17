@@ -11,9 +11,13 @@
  * two match. That is what turns "the AI said $6,244" into an auditable claim.
  */
 import {createServer, type IncomingMessage, type ServerResponse} from "node:http";
-import {keccak256, toHex} from "viem";
+import {formatEther, keccak256, toHex} from "viem";
+
+import {ABI, publicClient} from "./chain.ts";
 
 import {
+  assetIdFor,
+  deployedAssetKeys,
   AGENT_IDS,
   API_PORT,
   CHAIN_ID,
@@ -26,7 +30,7 @@ import {
 import {RoundAlreadyRunning, activeRun, lastRun, startRound, subscribe} from "./roundRunner.ts";
 import {keeperState, startKeeper} from "./keeper.ts";
 import {allSubmissions, integrity, recentRounds, submissionByHash, submissionsForRound} from "./db.ts";
-import {COMPARABLE_SALES, PROPERTY, SHARES_OUTSTANDING} from "./data/property.ts";
+import {ASSET_KEYS, DEFAULT_ASSET, asset, type AssetKey} from "./data/assets.ts";
 import {METHODOLOGIES} from "./methodologies.ts";
 import {availableTransports} from "./llm.ts";
 
@@ -150,19 +154,89 @@ const routes: Record<string, (url: URL) => unknown | Promise<unknown>> = {
     };
   },
 
-  /** The asset being valued, plus each agent's declared methodology. */
-  "/api/asset": () => ({
-    property: PROPERTY,
-    comparableSales: COMPARABLE_SALES,
-    sharesOutstanding: SHARES_OUTSTANDING,
+  /**
+   * Every asset this deployment prices.
+   *
+   * The dashboard reads this to build its switcher, so an asset registered on chain and
+   * present in the catalogue appears without a frontend change.
+   */
+  "/api/assets": async () => {
+    const d = loadDeployment();
+    const pub = publicClient();
+    const keys = deployedAssetKeys();
+
+    // Batched into one JSON-RPC round trip by the transport. `latestPrice` reverts by
+    // design when nothing is servable, so a rejection here means "no price yet" — a real
+    // state for a freshly registered asset, not a failure.
+    const prices = await Promise.allSettled(
+      keys.map((key) =>
+        pub.readContract({
+          address: d.priceFeed,
+          abi: ABI.priceFeed,
+          functionName: "latestPrice",
+          args: [assetIdFor(key)],
+        }),
+      ),
+    );
+
+    return keys.map((key, i) => {
+      const known = ASSET_KEYS.includes(key as AssetKey);
+      const cat = known ? asset(key as AssetKey) : null;
+      const settled = prices[i];
+      const live =
+        settled.status === "fulfilled"
+          ? (settled.value as readonly [bigint, bigint, bigint])
+          : null;
+      return {
+        key,
+        assetId: assetIdFor(key),
+        description: cat?.description ?? d.assets?.[key]?.description ?? "",
+        name: cat?.property.name ?? null,
+        assetClass: cat?.property.assetClass ?? null,
+        sharesOutstanding: cat?.sharesOutstanding ?? null,
+        aggregator: d.assets?.[key]?.aggregator ?? (key === DEFAULT_ASSET ? d.aggregatorV3 : undefined),
+        /**
+         * A convenience read this server performed against `PriceFeed`, not a figure it
+         * originates. The `aggregator` above is the same price under the Chainlink
+         * interface — a consumer who does not want to trust this server reads that instead.
+         * Null when the asset has never had a servable round.
+         */
+        latestPrice: live
+          ? {
+              usdPerShare: formatEther(live[0]),
+              wei: live[0].toString(),
+              roundId: Number(live[1]),
+              updatedAt: new Date(Number(live[2]) * 1000).toISOString(),
+            }
+          : null,
+        /** False when the chain knows the asset but the agent layer has no dossier for it. */
+        priceable: known,
+      };
+    });
+  },
+
+  /** One asset's dossier, plus each agent's declared methodology. */
+  "/api/asset": (url) => {
+    const key = (url.searchParams.get("id") ?? DEFAULT_ASSET) as AssetKey;
+    if (!ASSET_KEYS.includes(key)) {
+      throw new HttpError(404, `unknown asset "${key}". known: ${ASSET_KEYS.join(", ")}`);
+    }
+    const a = asset(key);
+    return {
+      key,
+      assetId: assetIdFor(key),
+      property: a.property,
+      comparableSales: a.comparables,
+      sharesOutstanding: a.sharesOutstanding,
     methodologies: Object.values(METHODOLOGIES).map((m) => ({
       id: m.id,
       name: m.name,
       discipline: m.discipline,
       metadataURI: m.metadataURI,
       usesLiveMarketData: m.needsTreasury,
-    })),
-  }),
+      })),
+    };
+  },
 
   /** Recent rounds with their submissions, newest first. */
   "/api/rounds": (url) => {
@@ -305,6 +379,19 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
     }
 
     const round = recentRounds(CHAIN_ID, d.consensusRound, 200).find((r) => Number(r.roundId) === roundId);
+
+    // Which asset this round actually priced, resolved from the round's own assetId.
+    //
+    // This block used to carry the deployment's *default* asset, which on a multi-asset
+    // deployment meant a Denver round exported Austin's id beside Denver's — the one
+    // mistake an auditable record cannot make. A reader should not have to reverse a
+    // keccak hash to learn what was valued, so the slug and name travel with it.
+    const roundAssetId = round?.assetId ?? null;
+    const assetKey = roundAssetId
+      ? (deployedAssetKeys().find((k) => assetIdFor(k).toLowerCase() === roundAssetId.toLowerCase()) ?? null)
+      : null;
+    const cat = assetKey && ASSET_KEYS.includes(assetKey as AssetKey) ? asset(assetKey as AssetKey) : null;
+
     const record = {
       exportedAt: new Date().toISOString(),
       chainId: CHAIN_ID,
@@ -314,8 +401,17 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
         consensusRound: d.consensusRound,
         priceFeed: d.priceFeed,
         agentRegistry: d.agentRegistry,
-        assetId: d.assetId,
-        assetDescription: d.assetDescription,
+      },
+      asset: {
+        key: assetKey,
+        assetId: roundAssetId,
+        slug: cat?.assetSlug ?? null,
+        name: cat?.property.name ?? null,
+        description: cat?.description ?? (assetKey ? d.assets?.[assetKey]?.description : null) ?? null,
+        sharesOutstanding: cat?.sharesOutstanding ?? null,
+        aggregator:
+          (assetKey ? d.assets?.[assetKey]?.aggregator : null) ??
+          (assetKey === DEFAULT_ASSET ? d.aggregatorV3 : null),
       },
       round: round ?? {roundId, note: "round row not found; submissions below are authoritative"},
       submissions: submissions.map((s2) => ({
@@ -514,10 +610,30 @@ function openApiSpec() {
           responses: {"200": {description: "Manifest"}, "404": err},
         },
       },
+      "/api/assets": {
+        get: {
+          summary: "Every asset registered on this deployment, with its live price",
+          description:
+            "The directory an integrator starts from: each asset's id, its per-asset " +
+            "Chainlink-shaped aggregator, and the price the feed currently serves. " +
+            "`latestPrice` is null for an asset that has never had a servable round, and " +
+            "`priceable` is false for one the chain knows but the agent layer has no " +
+            "dossier for. The price is a convenience read against `PriceFeed`; the " +
+            "aggregator address serves the same figure without trusting this server.",
+          responses: {"200": {description: "Assets"}},
+        },
+      },
       "/api/asset": {
         get: {
-          summary: "The asset under valuation and each agent's declared methodology",
-          responses: {"200": {description: "Asset dossier"}},
+          summary: "One asset's dossier and each agent's declared methodology",
+          parameters: [
+            {
+              name: "id",
+              in: "query",
+              schema: {type: "string", enum: [...ASSET_KEYS], default: DEFAULT_ASSET},
+            },
+          ],
+          responses: {"200": {description: "Asset dossier"}, "404": err},
         },
       },
       "/api/agent": {

@@ -20,12 +20,16 @@
  * round is due, and every transition is logged with a timestamp.
  */
 import {startRound, activeRun, type RunRecord} from "./roundRunner.ts";
-import {network, CHAIN_ID, type AgentId} from "./config.ts";
+import {deployedAssetKeys, network, CHAIN_ID, type AgentId} from "./config.ts";
+import {ASSET_KEYS, type AssetKey} from "./data/assets.ts";
 
 export interface KeeperState {
   running: boolean;
   startedAt: string | null;
   intervalSeconds: number;
+  /** The asset the next round will price. */
+  nextAsset: string | null;
+  assets: string[];
   roundsCompleted: number;
   roundsFailed: number;
   consecutiveFailures: number;
@@ -40,6 +44,8 @@ const state: KeeperState = {
   running: false,
   startedAt: null,
   intervalSeconds: 0,
+  nextAsset: null,
+  assets: [],
   roundsCompleted: 0,
   roundsFailed: 0,
   consecutiveFailures: 0,
@@ -88,6 +94,14 @@ export interface KeeperOptions {
   maxRounds?: number;
   /** Agents to feed a corrupted dossier, for a continuously adversarial demo. */
   rogueAgents?: AgentId[];
+  /**
+   * Assets to price, in rotation. Defaults to every asset this deployment knows.
+   *
+   * Rotating rather than running them in parallel: the contract rejects two concurrent
+   * rounds for one asset, and running several assets at once would multiply the inference
+   * cost of a tick without making any single feed fresher.
+   */
+  assets?: AssetKey[];
 }
 
 /**
@@ -107,12 +121,23 @@ export function startKeeper(opts: KeeperOptions): {stop: () => void; done: Promi
   state.stopping = false;
   state.startedAt = new Date().toISOString();
   state.intervalSeconds = interval / 1000;
+
+  // Only assets that are both registered on chain and present in the agent catalogue —
+  // an asset the agents have no dossier for cannot be priced, and skipping it here is
+  // better than failing a round every rotation.
+  const rotation = (
+    opts.assets ?? (deployedAssetKeys().filter((k) => ASSET_KEYS.includes(k as AssetKey)) as AssetKey[])
+  ).filter((k): k is AssetKey => ASSET_KEYS.includes(k));
+  if (rotation.length === 0) throw new Error("no priceable assets are registered on this deployment");
+  state.assets = rotation;
+  state.nextAsset = rotation[0];
   state.roundsCompleted = 0;
   state.roundsFailed = 0;
   state.consecutiveFailures = 0;
   state.lastError = null;
 
   log(`started on ${network().name} (chain ${CHAIN_ID}), interval ${interval / 1000}s`);
+  log(rotation.length > 1 ? `rotating across ${rotation.length} assets: ${rotation.join(", ")}` : `asset: ${rotation[0]}`);
   if (opts.rogueAgents?.length) log(`adversarial mode: ${opts.rogueAgents.join(", ")} fed a corrupted dossier`);
 
   const done = (async () => {
@@ -135,10 +160,13 @@ export function startKeeper(opts: KeeperOptions): {stop: () => void; done: Promi
       state.nextRunAt = null;
       let record: RunRecord | null = null;
 
+      const assetKey = rotation[completed % rotation.length];
+      state.nextAsset = assetKey;
+
       try {
-        record = startRound({rogueAgents: opts.rogueAgents});
+        record = startRound({rogueAgents: opts.rogueAgents, assetKey});
         state.lastRunId = record.runId;
-        log(`round started (${record.runId})`);
+        log(`round started (${record.runId}) on ${assetKey}`);
         await settled(record);
       } catch (err) {
         // startRound throws only on a concurrent round; the round's own failures land on
@@ -170,6 +198,7 @@ export function startKeeper(opts: KeeperOptions): {stop: () => void; done: Promi
           : interval;
 
       state.nextRunAt = Date.now() + backoff;
+      state.nextAsset = rotation[completed % rotation.length];
       if (state.consecutiveFailures > 0) {
         log(`backing off ${Math.round(backoff / 1000)}s after ${state.consecutiveFailures} failure(s)`);
       } else {

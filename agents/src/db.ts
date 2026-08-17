@@ -61,6 +61,10 @@ export interface RoundRecord {
   capped?: number;
   state?: string;
   note?: string;
+  /** Total gas units burned by every transaction this round sent, from real receipts. */
+  gasUsed?: string;
+  /** Those gas units priced at the gas price the round actually paid, in wei. */
+  gasCostWei?: string;
 }
 
 let db: DatabaseSync | null = null;
@@ -112,6 +116,8 @@ const SCHEMA_SQL = `
       rawMedianWei  TEXT,
       finalPriceWei TEXT,
       capped        INTEGER,
+      gasUsed       TEXT,
+      gasCostWei    TEXT,
       state         TEXT,
       note          TEXT,
       consensusRound TEXT   NOT NULL DEFAULT '',
@@ -131,8 +137,12 @@ const SCHEMA_SQL = `
  * them after the fact — so they are left with an empty `consensusRound` rather than being
  * guessed at. They stay reachable by `sourceHash`, which is globally unique, and they can
  * never again collide with a round from a live deployment.
+ *
+ * Version 2 adds the measured cost of a round. Purely additive: rounds recorded before it
+ * keep a null cost, which is honest — nobody measured them — rather than backfilled from
+ * an average that would read like data.
  */
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 function migrate(conn: DatabaseSync): void {
   const [{user_version: current}] = conn.prepare("PRAGMA user_version").all() as {
@@ -169,6 +179,14 @@ function migrate(conn: DatabaseSync): void {
         DROP TABLE rounds_v0;
       `);
       console.log("provenance db: migrated to schema 1 (rounds namespaced by deployment)");
+    }
+  }
+
+  if (current < 2) {
+    const cols = conn.prepare("PRAGMA table_info(rounds)").all() as {name: string}[];
+    if (!cols.some((c) => c.name === "gasUsed")) {
+      conn.exec("ALTER TABLE rounds ADD COLUMN gasUsed TEXT");
+      conn.exec("ALTER TABLE rounds ADD COLUMN gasCostWei TEXT");
     }
   }
 
@@ -219,20 +237,24 @@ export function upsertRound(r: RoundRecord): void {
   database()
     .prepare(
       `INSERT INTO rounds (chainId, consensusRound, roundId, assetId, openedAt, openTx,
-                           finalizeTx, rawMedianWei, finalPriceWei, capped, state, note)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                           finalizeTx, rawMedianWei, finalPriceWei, capped, state, note,
+                           gasUsed, gasCostWei)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(chainId, consensusRound, roundId) DO UPDATE SET
          finalizeTx    = COALESCE(excluded.finalizeTx, rounds.finalizeTx),
          rawMedianWei  = COALESCE(excluded.rawMedianWei, rounds.rawMedianWei),
          finalPriceWei = COALESCE(excluded.finalPriceWei, rounds.finalPriceWei),
          capped        = COALESCE(excluded.capped, rounds.capped),
          state         = COALESCE(excluded.state, rounds.state),
-         note          = COALESCE(excluded.note, rounds.note)`,
+         note          = COALESCE(excluded.note, rounds.note),
+         gasUsed       = COALESCE(excluded.gasUsed, rounds.gasUsed),
+         gasCostWei    = COALESCE(excluded.gasCostWei, rounds.gasCostWei)`,
     )
     .run(
       r.chainId, r.consensusRound, r.roundId, r.assetId, r.openedAt, r.openTx ?? null,
       r.finalizeTx ?? null,
       r.rawMedianWei ?? null, r.finalPriceWei ?? null, r.capped ?? null, r.state ?? null, r.note ?? null,
+      r.gasUsed ?? null, r.gasCostWei ?? null,
     );
 }
 

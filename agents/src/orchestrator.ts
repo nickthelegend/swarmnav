@@ -9,10 +9,12 @@
  * Every step is a real signed transaction from a distinct key. Nothing here simulates
  * a round; if the chain rejects something, the round fails and says so.
  */
-import {formatEther, type Hex} from "viem";
+import {formatEther, parseEventLogs, type Address, type Hex, type Log} from "viem";
+import {privateKeyToAccount} from "viem/accounts";
 
-import {ABI, explorerTx, publicClient, send, walletFor} from "./chain.ts";
+import {ABI, explorerTx, gasMeter, publicClient, send, startGasMeter, walletFor} from "./chain.ts";
 import {
+  assetIdFor,
   AGENT_IDS,
   CHAIN_ID,
   agentAddress,
@@ -24,11 +26,12 @@ import {
 import {buildContext, METHODOLOGIES} from "./methodologies.ts";
 import {commit, ensureRegistered, prepareSubmission, research, reveal, swarmBalance} from "./agent.ts";
 import {upsertRound} from "./db.ts";
-import {SHARES_OUTSTANDING} from "./data/property.ts";
+import {asset, sharesOutstanding, DEFAULT_ASSET, type AssetKey} from "./data/assets.ts";
 
 const ROUND_STATE = ["None", "Committing", "Revealing", "Finalized", "Failed"] as const;
 
 export interface RoundOutcome {
+  assetKey: AssetKey;
   roundId: bigint;
   state: string;
   rawMedianWei: bigint;
@@ -60,6 +63,7 @@ export interface RoundOutcome {
  */
 export type RoundEvent =
   | {kind: "phase"; phase: "register" | "research" | "open" | "commit" | "reveal" | "finalize"; note?: string}
+  | {kind: "cost"; transactions: number; gasUsed: string; costWei: string}
   | {kind: "log"; level: "info" | "ok" | "warn" | "error"; message: string}
   | {kind: "agent"; agentId: AgentId; state: "researching" | "valued" | "committed" | "revealed"; valuationUsd?: number; pricePerShareWei?: string; rogue?: boolean; tx?: string; ms?: number}
   | {kind: "round"; roundId: string; commitDeadline?: number; revealDeadline?: number; tx?: string}
@@ -133,9 +137,16 @@ export function serializeOutcome(o: RoundOutcome): SerializableOutcome {
  *        rather than the median that bounds the damage.
  */
 export async function runRound(
-  opts: {agents?: AgentId[]; rogueAgents?: AgentId[]; onEvent?: RoundEmitter} = {},
+  opts: {
+    agents?: AgentId[];
+    rogueAgents?: AgentId[];
+    onEvent?: RoundEmitter;
+    /** Which asset to price. Defaults to the first one the catalogue lists. */
+    assetKey?: AssetKey;
+  } = {},
 ): Promise<RoundOutcome> {
   const ids = opts.agents ?? [...AGENT_IDS];
+  const assetKey = opts.assetKey ?? DEFAULT_ASSET;
   const rogue = new Set(opts.rogueAgents ?? []);
   const emit: RoundEmitter = opts.onEvent ?? (() => {});
   const say = (level: "info" | "ok" | "warn" | "error", message: string) => {
@@ -144,8 +155,12 @@ export async function runRound(
   const d = loadDeployment();
   const pub = publicClient();
 
+  // Meter from here, so every transaction the round sends is counted — including the
+  // registration writes below, which are part of what a round costs on a cold deployment.
+  startGasMeter();
+
   log(`\n─── SwarmNAV round on ${network().name} (chain ${CHAIN_ID}) ───`);
-  log(`asset: ${d.assetDescription}`);
+  log(`asset: ${asset(assetKey).property.name} — ${asset(assetKey).description}`);
 
   // 1. Make sure every agent is bonded and eligible.
   emit({kind: "phase", phase: "register"});
@@ -164,8 +179,8 @@ export async function runRound(
   log(`\nresearching (${ids.length} agents, live inference)…`);
   emit({kind: "phase", phase: "research"});
   for (const id of ids) emit({kind: "agent", agentId: id, state: "researching", rogue: rogue.has(id)});
-  const ctx = await buildContext(ids, false);
-  const rogueCtx = rogue.size > 0 ? await buildContext([...rogue], true) : undefined;
+  const ctx = await buildContext(ids, assetKey, false);
+  const rogueCtx = rogue.size > 0 ? await buildContext([...rogue], assetKey, true) : undefined;
   if (ctx.treasury) {
     log(`  live 10Y Treasury: ${ctx.treasury.tenYearPct}% (${ctx.treasury.date})`);
     say("info", `live 10Y Treasury ${ctx.treasury.tenYearPct}% as of ${ctx.treasury.date}`);
@@ -201,14 +216,28 @@ export async function runRound(
     address: d.consensusRound,
     abi: ABI.consensusRound,
     functionName: "openRound",
-    args: [d.assetId],
+    args: [assetIdFor(assetKey)],
   });
-  const roundId = (await pub.readContract({
-    address: d.consensusRound,
+  // The new round's id comes from the opening transaction's own `RoundOpened` log, not
+  // from a follow-up `currentRoundOf` read.
+  //
+  // This chain serves reads from several backends that are not always at the same height,
+  // so a read issued immediately after a write can be answered by a node that has not seen
+  // it yet. That happened: `openRound` mined round 22, the read returned 20 — Austin's
+  // last *finalized* round — and every agent then committed to a settled round and
+  // reverted with `NotCommitPhase`. A receipt is self-consistent and cannot lag itself.
+  const opened = parseEventLogs({
     abi: ABI.consensusRound,
-    functionName: "currentRoundOf",
-    args: [d.assetId],
-  })) as bigint;
+    eventName: "RoundOpened",
+    logs: openReceipt.logs as Log[],
+  })[0];
+  if (!opened) {
+    throw new Error(
+      `openRound transaction ${openReceipt.hash} produced no RoundOpened event; refusing to ` +
+        `guess at a round id rather than commit to the wrong round.`,
+    );
+  }
+  const roundId = (opened.args as {roundId: bigint}).roundId;
 
   log(`\nround #${roundId} opened  ${explorerTx(openReceipt.hash)}`);
   emit({kind: "phase", phase: "open"});
@@ -218,7 +247,7 @@ export async function runRound(
     consensusRound: d.consensusRound,
     chainId: CHAIN_ID,
     roundId: Number(roundId),
-    assetId: d.assetId,
+    assetId: assetIdFor(assetKey),
     openedAt: new Date().toISOString(),
     openTx: openReceipt.hash,
     state: "Committing",
@@ -278,18 +307,13 @@ export async function runRound(
     args: [roundId],
   });
 
-  const settled = (await pub.readContract({
-    address: d.consensusRound,
-    abi: ABI.consensusRound,
-    functionName: "getRound",
-    args: [roundId],
-  })) as {
-    state: number;
-    rawMedian: bigint;
-    finalPrice: bigint;
-    capped: boolean;
-    revealed: readonly string[];
-  };
+  // Read back until the node answering agrees the round is settled.
+  //
+  // Same hazard as the round id above: reads are load-balanced across backends at
+  // different heights, so the first answer after `finalize` mines can still describe the
+  // round as it was before. Recording that would post a zero price and an unsettled state
+  // for a round that had in fact finalized — a wrong result rather than a slow one.
+  const settled = await readSettled(pub, d.consensusRound, roundId);
 
   const submissions = [];
   for (const run of runs) {
@@ -314,6 +338,7 @@ export async function runRound(
   }
 
   const outcome: RoundOutcome = {
+    assetKey,
     roundId,
     state: ROUND_STATE[settled.state] ?? "Unknown",
     rawMedianWei: settled.rawMedian,
@@ -325,17 +350,40 @@ export async function runRound(
     submissions,
   };
 
+  // What this round actually cost, from the receipts it produced. Reported rather than
+  // estimated: the README claims these figures are measured, and this is the measuring.
+  const gas = gasMeter();
+  if (gas) {
+    log(
+      `\ncost: ${gas.transactions} transactions, ${gas.gasUsed.toLocaleString()} gas, ` +
+        `${formatEther(gas.costWei)} ${network().symbol}`,
+    );
+    emit({
+      kind: "cost",
+      transactions: gas.transactions,
+      gasUsed: gas.gasUsed.toString(),
+      costWei: gas.costWei.toString(),
+    });
+    say(
+      "info",
+      `round cost ${Number(formatEther(gas.costWei)).toFixed(5)} ${network().symbol} ` +
+        `across ${gas.transactions} transactions (${gas.gasUsed.toLocaleString()} gas)`,
+    );
+  }
+
   upsertRound({
     consensusRound: d.consensusRound,
     chainId: CHAIN_ID,
     roundId: Number(roundId),
-    assetId: d.assetId,
+    assetId: assetIdFor(assetKey),
     openedAt: new Date().toISOString(),
     finalizeTx: finalizeReceipt.hash,
     rawMedianWei: settled.rawMedian.toString(),
     finalPriceWei: settled.finalPrice.toString(),
     capped: settled.capped ? 1 : 0,
     state: outcome.state,
+    gasUsed: gas?.gasUsed.toString(),
+    gasCostWei: gas?.costWei.toString(),
   });
 
   report(outcome, finalizeReceipt.hash);
@@ -354,6 +402,96 @@ export async function runRound(
   return outcome;
 }
 
+interface SettledRound {
+  state: number;
+  rawMedian: bigint;
+  finalPrice: bigint;
+  capped: boolean;
+  revealed: readonly string[];
+}
+
+/**
+ * Reads a finalized round back, tolerating a backend that has not caught up yet.
+ *
+ * `Finalized` is 3 and `Failed` is 4 in `ROUND_STATE`; both are terminal. Anything else
+ * means the node answering has not seen the finalize transaction, so the answer describes
+ * a round that no longer exists in that form and must not be recorded.
+ */
+async function readSettled(
+  pub: ReturnType<typeof publicClient>,
+  consensusRound: Address,
+  roundId: bigint,
+): Promise<SettledRound> {
+  let last: SettledRound | null = null;
+
+  for (let attempt = 0; attempt < 12; attempt++) {
+    last = (await pub.readContract({
+      address: consensusRound,
+      abi: ABI.consensusRound,
+      functionName: "getRound",
+      args: [roundId],
+    })) as SettledRound;
+
+    if (last.state >= 3) return last;
+    await new Promise((r) => setTimeout(r, 2_000));
+  }
+
+  throw new Error(
+    `Round ${roundId} finalized on chain but every read for 24s still reported state ` +
+      `"${ROUND_STATE[last?.state ?? 0] ?? last?.state}". Refusing to record an outcome from ` +
+      `a node that has not caught up.`,
+  );
+}
+
+/**
+ * Refuses to start a round on a wallet whose transactions cannot be mined.
+ *
+ * An RPC outage on this chain can swallow a submitted transaction: the node accepts it,
+ * never mines it, and then cannot find it by hash. The nonce it consumed stays consumed,
+ * so every later transaction from that wallet queues behind one that will never resolve.
+ *
+ * This is the one failure the keeper's backoff cannot heal — it is not transient, and
+ * retrying re-enters it. It cost three rounds and about twenty-five minutes before being
+ * recognised, because the symptom is a round that simply stops after research with no
+ * error at all. Naming it here turns that into an immediate, actionable message.
+ *
+ * Detection, not repair: clearing a nonce means broadcasting a replacement transaction,
+ * which is an operator's decision to take rather than something a round should do on its
+ * own while the original may still be in flight somewhere.
+ */
+async function checkNonces(emit: RoundEmitter): Promise<void> {
+  const pub = publicClient();
+  const wallets: {label: string; address: Address}[] = [
+    {label: "deployer", address: privateKeyToAccount(deployerKey()).address},
+    ...AGENT_IDS.map((id) => ({label: id as string, address: agentAddress(id)})),
+  ];
+
+  const counts = await Promise.all(
+    wallets.map(async (w) => {
+      const [latest, pending] = await Promise.all([
+        pub.getTransactionCount({address: w.address}),
+        pub.getTransactionCount({address: w.address, blockTag: "pending"}),
+      ]);
+      return {...w, queued: pending - latest};
+    }),
+  );
+
+  const blocked = counts.filter((c) => c.queued > 0);
+  if (blocked.length === 0) return;
+
+  const detail = blocked.map((b) => `${b.label} (${b.queued} queued)`).join(", ");
+  emit({
+    kind: "log",
+    level: "error",
+    message: `wallets have unmined transactions blocking their nonce: ${detail}`,
+  });
+  throw new Error(
+    `Refusing to start: ${detail} ${blocked.length === 1 ? "has" : "have"} transactions that ` +
+      `were accepted but never mined, so nothing else from ${blocked.length === 1 ? "that wallet" : "those wallets"} ` +
+      `can be included. Clear them with \`node src/cli.ts unstick\`, then re-run.`,
+  );
+}
+
 /**
  * Refuses to start a round the operator cannot pay for.
  *
@@ -363,6 +501,7 @@ export async function runRound(
 async function preflight(ids: AgentId[], emit: RoundEmitter): Promise<void> {
   const pub = publicClient();
   const d = loadDeployment();
+  await checkNonces(emit);
   const minStake = (await pub.readContract({
     address: d.agentRegistry,
     abi: ABI.agentRegistry,
@@ -439,7 +578,7 @@ function report(o: RoundOutcome, finalizeTx: Hex): void {
   const perShare = Number(o.finalPriceWei) / 1e18;
   log(`\n─── round #${o.roundId} ${o.state.toLowerCase()} ───`);
   log(`  consensus price   ${usd(perShare)} per share`);
-  log(`  implied asset NAV ${usd(perShare * SHARES_OUTSTANDING)}`);
+  log(`  implied asset NAV ${usd(perShare * sharesOutstanding(o.assetKey))}`);
   log(`  raw median        ${usd(Number(o.rawMedianWei) / 1e18)} per share`);
   if (o.capped) log(`  DEVIATION CAP ENGAGED — posted price limited vs previous round`);
   log(`  reveals           ${o.revealCount}`);

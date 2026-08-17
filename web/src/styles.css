@@ -1762,3 +1762,43 @@ kbd {
     padding: 6px 8px;
   }
 }
+
+/* ============================================================ asset switcher */
+
+/*
+ * Two feeds, one console. A plain ruled control rather than an animated segmented one:
+ * switching asset replaces every figure on the page, so it should read as a deliberate
+ * change of subject, not a slick toggle.
+ */
+.assets {
+  display: flex;
+  gap: 0;
+  border: 1px solid var(--edge);
+}
+.asset-tab {
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 4px 11px;
+  background: transparent;
+  color: var(--ink-3);
+  border: none;
+  border-radius: 0;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background var(--dur) var(--ease),
+    color var(--dur) var(--ease);
+}
+.asset-tab + .asset-tab {
+  border-left: 1px solid var(--edge);
+}
+.asset-tab:hover {
+  color: var(--ink);
+}
+.asset-tab.on {
+  background: var(--live);
+  color: var(--ground);
+}

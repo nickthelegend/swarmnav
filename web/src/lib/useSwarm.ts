@@ -5,7 +5,7 @@
  * deploy script wrote); everything else is read from the chain.
  */
 import {useCallback, useEffect, useState} from "react";
-import {formatEther, type Address, type Hex} from "viem";
+import {formatEther, type Address, type Hex, parseAbiItem} from "viem";
 
 import {publicClientFor} from "./chain";
 import {
@@ -85,7 +85,13 @@ export interface SwarmState {
   history: PricePoint[];
   latestPrice: {price: bigint; roundId: bigint; updatedAt: number} | null;
   priceUnavailableReason: string | null;
-  config: {maxDeviationBps: number; outlierThresholdBps: number; minQuorum: number} | null;
+  config: {
+    maxDeviationBps: number;
+    outlierThresholdBps: number;
+    minQuorum: number;
+    /** Seconds a price stays servable after finalization; null when the log is unreadable. */
+    maxAgeSeconds: number | null;
+  } | null;
   totals: {staked: bigint; slashPool: bigint; minStake: bigint; roundCount: bigint} | null;
   bond: {
     supply: bigint;
@@ -127,27 +133,75 @@ const EMPTY: SwarmState = {
  * this, a dashboard left open all day refetches the same two static documents every few
  * seconds for no reason.
  */
-const staticCache = new Map<number, Promise<[Deployment, Awaited<ReturnType<typeof api.asset>>]>>();
+// Keyed by chain AND asset: the deployment manifest is shared but each asset has its own
+// dossier, and caching one under the other's key showed Austin's rent roll for Denver.
+const staticCache = new Map<string, Promise<[Deployment, Awaited<ReturnType<typeof api.asset>>]>>();
 
-function loadStatic(chainId: number) {
-  let cached = staticCache.get(chainId);
+function loadStatic(chainId: number, assetKey?: string) {
+  const cacheKey = `${chainId}:${assetKey ?? "default"}`;
+  let cached = staticCache.get(cacheKey);
   if (!cached) {
-    cached = Promise.all([api.deployment(), api.asset()]);
+    cached = Promise.all([api.deployment(), api.asset(assetKey)]);
     // Do not cache a rejection — a transient failure must not poison every later poll.
-    cached.catch(() => staticCache.delete(chainId));
-    staticCache.set(chainId, cached);
+    cached.catch(() => staticCache.delete(cacheKey));
+    staticCache.set(cacheKey, cached);
   }
   return cached;
 }
 
-export function useSwarm(chainId: number, pollMs = 6000) {
+/**
+ * How old a price may get before `latestPrice` refuses to serve it, per asset.
+ *
+ * `PriceFeed` keeps `maxAge` in a private struct with no getter, so it is recovered from
+ * the `AssetRegistered` log rather than read back — real chain data either way, and it
+ * needs no redeploy of a feed that already holds this deployment's whole price history.
+ *
+ * The honest caveat, which the UI states rather than hides: `setMaxAge` is owner-only and
+ * emits nothing, so this is the threshold *as registered*. An owner who changed it later
+ * would not appear here. That is a gap in the deployed contract, recorded in THREAT-MODEL.
+ *
+ * Cached forever per asset: a registration event cannot change.
+ */
+const maxAgeCache = new Map<string, Promise<number | null>>();
+
+function maxAgeOf(chainId: number, deployment: Deployment, assetId: Hex): Promise<number | null> {
+  const key = `${chainId}:${assetId}`;
+  let cached = maxAgeCache.get(key);
+  if (!cached) {
+    cached = publicClientFor(chainId)
+      .getLogs({
+        address: deployment.priceFeed as Hex,
+        event: parseAbiItem(
+          "event AssetRegistered(bytes32 indexed assetId, string description, uint256 maxAge)",
+        ),
+        args: {assetId},
+        fromBlock: 0n,
+        toBlock: "latest",
+      })
+      .then((logs) => {
+        const found = logs.at(-1)?.args.maxAge;
+        return found == null ? null : Number(found);
+      })
+      // A staleness countdown is a nicety; failing to read it must not take down a refresh
+      // that is otherwise carrying the price itself.
+      .catch(() => null);
+    maxAgeCache.set(key, cached);
+  }
+  return cached;
+}
+
+export function useSwarm(chainId: number, assetKey?: string, pollMs = 6000) {
   const [state, setState] = useState<SwarmState>(EMPTY);
 
   const refresh = useCallback(async () => {
     try {
-      const [deployment, asset] = await loadStatic(chainId);
+      const [deployment, asset] = await loadStatic(chainId, assetKey);
       const pub = publicClientFor(chainId);
-      const assetId = deployment.assetId as Hex;
+      // The selected asset's id, falling back to the manifest default for a deployment
+      // that predates multi-asset.
+      const assetId = (assetKey && deployment.assets?.[assetKey]?.assetId
+        ? deployment.assets[assetKey].assetId
+        : deployment.assetId) as Hex;
 
       // Map on-chain agent addresses back to their declared methodology.
       const byAddress = new Map<string, {agentId: string; methodology: string}>();
@@ -155,6 +209,8 @@ export function useSwarm(chainId: number, pollMs = 6000) {
         const addr = deployment.agentAddresses?.[m.id];
         if (addr) byAddress.set(addr.toLowerCase(), {agentId: m.id, methodology: m.name});
       }
+
+      const maxAgeSeconds = await maxAgeOf(chainId, deployment, assetId);
 
       const [addresses, minStake, totalStaked, slashPool, roundCount, currentRoundId, config] =
         await Promise.all([
@@ -418,6 +474,7 @@ export function useSwarm(chainId: number, pollMs = 6000) {
           maxDeviationBps: Number(config[1]),
           outlierThresholdBps: Number(config[2]),
           minQuorum: Number(config[3]),
+          maxAgeSeconds,
         },
         totals: {
           staked: totalStaked as bigint,
@@ -432,9 +489,12 @@ export function useSwarm(chainId: number, pollMs = 6000) {
     } catch (err) {
       setState((s) => ({...s, loading: false, error: err instanceof Error ? err.message : String(err)}));
     }
-  }, [chainId]);
+  }, [chainId, assetKey]);
 
   useEffect(() => {
+    // Clear immediately on an asset switch so the previous asset's figures are never
+    // shown under the new asset's name while the reads are in flight.
+    setState((s) => ({...EMPTY, deployment: s.deployment, methodologies: s.methodologies, loading: true}));
     void refresh();
     const timer = setInterval(() => void refresh(), pollMs);
     return () => clearInterval(timer);

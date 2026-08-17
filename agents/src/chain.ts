@@ -12,6 +12,7 @@ import {
   type Abi,
   type Address,
   type Hex,
+  type Log,
 } from "viem";
 import {privateKeyToAccount} from "viem/accounts";
 import {CHAIN_ID, REPO_ROOT, network, type ChainId} from "./config.ts";
@@ -115,6 +116,36 @@ export function explorerAddress(address: Address, chainId: ChainId = CHAIN_ID): 
 }
 
 /**
+ * What a stretch of work actually cost, accumulated from receipts as they land.
+ *
+ * A round sends ten transactions from five wallets, so no single call site can total it,
+ * and threading an accumulator through each one would guarantee that the next transaction
+ * added is the one left out. Metering inside `send` — which every on-chain action in this
+ * codebase already goes through — makes the count structurally complete instead.
+ *
+ * `effectiveGasPrice` comes off the receipt rather than from `getGasPrice`, so this is the
+ * price the transaction was actually charged, not the price quoted around the time it ran.
+ */
+export interface GasMeter {
+  transactions: number;
+  gasUsed: bigint;
+  costWei: bigint;
+}
+
+let meter: GasMeter | null = null;
+
+/** Begins metering, discarding any previous total. Returns the live meter. */
+export function startGasMeter(): GasMeter {
+  meter = {transactions: 0, gasUsed: 0n, costWei: 0n};
+  return meter;
+}
+
+/** The running total, or null when nothing is being metered. */
+export function gasMeter(): GasMeter | null {
+  return meter ? {...meter} : null;
+}
+
+/**
  * Sends a transaction and waits for its receipt, surfacing reverts as readable errors.
  * Every on-chain action in this codebase goes through here, so nothing is ever "simulated".
  */
@@ -122,7 +153,7 @@ export async function send(
   privateKey: Hex,
   request: {address: Address; abi: Abi; functionName: string; args?: unknown[]; value?: bigint},
   chainId: ChainId = CHAIN_ID,
-): Promise<{hash: Hex; gasUsed: bigint; blockNumber: bigint}> {
+): Promise<{hash: Hex; gasUsed: bigint; blockNumber: bigint; logs: readonly Log[]}> {
   const pub = publicClient(chainId);
   const {account, client} = walletFor(privateKey, chainId);
 
@@ -139,9 +170,18 @@ export async function send(
 
   const hash = await client.writeContract(sim);
   const receipt = await waitForReceipt(pub, hash, chainId);
+
+  // Metered before the revert check: a reverted transaction still burns gas, and a cost
+  // report that quietly omitted failures would understate what running this really costs.
+  if (meter) {
+    meter.transactions += 1;
+    meter.gasUsed += receipt.gasUsed;
+    meter.costWei += receipt.gasUsed * (receipt.effectiveGasPrice ?? 0n);
+  }
+
   if (receipt.status !== "success") throw new Error(`Transaction reverted: ${hash}`);
 
-  return {hash, gasUsed: receipt.gasUsed, blockNumber: receipt.blockNumber};
+  return {hash, gasUsed: receipt.gasUsed, blockNumber: receipt.blockNumber, logs: receipt.logs ?? []};
 }
 
 /**
@@ -162,7 +202,13 @@ async function waitForReceipt(
   pub: ReturnType<typeof publicClient>,
   hash: Hex,
   chainId: ChainId,
-): Promise<{status: string; gasUsed: bigint; blockNumber: bigint}> {
+): Promise<{
+  status: string;
+  gasUsed: bigint;
+  blockNumber: bigint;
+  effectiveGasPrice?: bigint;
+  logs?: readonly Log[];
+}> {
   try {
     return (await pub.waitForTransactionReceipt({
       hash,

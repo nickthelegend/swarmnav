@@ -9,15 +9,17 @@ import {keccak256, toHex, type Address, type Hex} from "viem";
 import {randomBytes} from "node:crypto";
 
 import {ABI, publicClient, send} from "./chain.ts";
-import {agentAddress, agentKey, loadDeployment, CHAIN_ID, type AgentId} from "./config.ts";
+import {agentAddress, agentKey, assetIdFor, loadDeployment, CHAIN_ID, type AgentId} from "./config.ts";
 import {METHODOLOGIES, toPerSharePriceWei, type MethodologyContext} from "./methodologies.ts";
 import {valuate, type InferenceResult} from "./llm.ts";
 import {recordSubmission, setRevealTx} from "./db.ts";
-import {SHARES_OUTSTANDING} from "./data/property.ts";
+import {asset, type AssetKey} from "./data/assets.ts";
 
 /** The result of an agent's research step, before it is bound to a round. */
 export interface AgentResearch {
   agentId: AgentId;
+  /** The asset this research priced. Carried so the submission cannot be bound to another. */
+  assetKey: AssetKey;
   address: Address;
   valuationUsd: number;
   pricePerShareWei: bigint;
@@ -67,10 +69,17 @@ export async function research(agentId: AgentId, ctx: MethodologyContext): Promi
   const address = agentAddress(agentId);
 
   const inference = await valuate({system: methodology.systemPrompt, user: methodology.buildPrompt(ctx)});
-  const pricePerShareWei = toPerSharePriceWei(inference.valuation.valuationUsd);
+  const pricePerShareWei = toPerSharePriceWei(inference.valuation.valuationUsd, ctx.assetKey);
   if (pricePerShareWei <= 0n) throw new Error(`${agentId}: derived a non-positive share price`);
 
-  return {agentId, address, valuationUsd: inference.valuation.valuationUsd, pricePerShareWei, inference};
+  return {
+    agentId,
+    assetKey: ctx.assetKey,
+    address,
+    valuationUsd: inference.valuation.valuationUsd,
+    pricePerShareWei,
+    inference,
+  };
 }
 
 /**
@@ -88,7 +97,7 @@ export function prepareSubmission(run: AgentResearch, roundId: bigint): AgentSub
     schema: "swarmnav.provenance.v1",
     agentId: run.agentId,
     agentAddress: run.address,
-    assetId: deployment.assetId,
+    assetId: assetIdFor(run.assetKey),
     chainId: CHAIN_ID,
     roundId: roundId.toString(),
     methodology: {id: methodology.id, name: methodology.name, discipline: methodology.discipline},
@@ -99,7 +108,7 @@ export function prepareSubmission(run: AgentResearch, roundId: bigint): AgentSub
     output: run.inference.valuation,
     derived: {
       valuationUsd: run.inference.valuation.valuationUsd,
-      sharesOutstanding: SHARES_OUTSTANDING,
+      sharesOutstanding: asset(run.assetKey).sharesOutstanding,
       pricePerShareWei: run.pricePerShareWei.toString(),
     },
   });
@@ -140,7 +149,7 @@ export async function commit(run: AgentSubmission): Promise<Hex> {
     roundId: Number(roundId),
     agentId: run.agentId,
     agentAddress: run.address,
-    assetId: d.assetId,
+    assetId: assetIdFor(run.assetKey),
     priceWei: run.pricePerShareWei.toString(),
     priceUsd: run.pricePerShareWei === 0n ? 0 : Number(run.pricePerShareWei) / 1e18,
     sourceHash: run.sourceHash,

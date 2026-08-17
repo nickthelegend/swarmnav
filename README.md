@@ -140,7 +140,9 @@ The CLI does the same thing, if you prefer it:
 cd agents
 node src/cli.ts fund              # native gas -> agent wallets
 node src/cli.ts mint              # $SWARM bonds -> agent wallets
+node src/cli.ts assets            # every asset on chain, with its live price
 node src/cli.ts round             # research -> commit -> reveal -> finalize
+node src/cli.ts round --asset denver  # price a specific asset
 node src/cli.ts round --rogue comps   # same, with one corrupted agent
 node src/cli.ts keeper --every 600    # keep running rounds, indefinitely
 node src/cli.ts register          # bond every agent into the registry
@@ -160,7 +162,8 @@ pre-flight refuses to start if either is short, and names which one.
 |---|---|---|
 | `GET` | `/api/health` | chain, deployment and inference-transport status |
 | `GET` | `/api/deployment` | address manifest + agent addresses |
-| `GET` | `/api/asset` | the asset under valuation and each agent's methodology |
+| `GET` | `/api/assets` | every asset registered on this deployment, with its live price |
+| `GET` | `/api/asset?id=` | one asset's dossier and each agent's methodology |
 | `GET` | `/api/rounds` | recent rounds with their submissions |
 | `GET` | `/api/submissions` | every submission on the current deployment |
 | `GET` | `/api/agent?id=` | one agent's full record — every valuation it has submitted |
@@ -345,6 +348,13 @@ node src/cli.ts keeper --every 600          # a round every 10 minutes, indefini
 node src/cli.ts keeper --every 600 --rogue comps   # continuously adversarial
 ```
 
+When a deployment prices more than one asset the keeper rotates across them, one round
+each, so a single process maintains a portfolio rather than a single feed. It rotates
+rather than running them in parallel because the contract rejects two concurrent rounds for
+the same asset, and pricing several at once multiplies the inference cost of a tick without
+making any one feed fresher. A round that fails does not advance the rotation — the asset
+that went unpriced is the one retried.
+
 It runs rounds sequentially, backs off exponentially when one fails — an RPC outage, an
 unavailable inference transport and empty wallets all get worse under retry pressure —
 refuses to collide with a round started from the dashboard, and finishes the round in
@@ -354,6 +364,43 @@ many rounds it has completed and failed, and when the next one is due.
 It is a foreground process on purpose. An operator watching the log is the supervision, and
 anything longer-lived belongs to systemd or a container runtime that already knows how to
 restart things.
+
+---
+
+## More than one asset
+
+Every contract function has taken a `bytes32 assetId` since the first commit, so a second
+asset is a registration rather than a redeployment:
+
+```bash
+cd contracts
+forge script script/RegisterAsset.s.sol --rpc-url bot_testnet --broadcast
+```
+
+That registers the asset on `ConsensusRound`, sets its dispute window, deploys its own
+Chainlink-shaped `AggregatorV3Interface` adapter, and writes all three into the deployment
+manifest that the agents and the dashboard both read. It is idempotent, and it is additive —
+the first asset's rounds and price history are untouched, which is why this repo can show
+two live feeds sharing one registry, one bond and one set of agents.
+
+One adapter per asset, deliberately: that is what lets each expose the exact no-argument
+Chainlink interface a consumer already integrates against while being unable to serve any
+other asset's price.
+
+```bash
+node src/cli.ts assets                  # both feeds, with their live prices
+node src/cli.ts round --asset denver    # price the second one
+curl localhost:8787/api/assets          # the same directory, for an integrator
+```
+
+The dashboard's asset switcher re-reads chain state for the selected asset, and `?asset=`
+deep-links to it.
+
+**The honest limit.** The second asset is a second *property*. All four methodologies —
+sales comparison, income capitalisation, cost approach, DCF — genuinely apply to both, so
+the same agent set generalises across them. A different asset *class*, private credit or
+fine art, would need a different methodology set. The contracts already support that; the
+agent layer does not, and this README would rather say so than let a switcher imply it.
 
 ---
 

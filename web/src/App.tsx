@@ -3,7 +3,7 @@ import {formatEther, type Address, type Hex} from "viem";
 
 import {addressLink, connectWallet, publicClientFor, txLink, walletClientFor} from "./lib/chain";
 import {consensusRoundAbi, priceFeedAbi} from "./lib/abis";
-import {api, type Health} from "./lib/api";
+import {api, type AssetSummary, type Health} from "./lib/api";
 import {fmtEther, useSwarm, type SubmissionView} from "./lib/useSwarm";
 import {PHASE_LABEL, PHASE_ORDER, useRoundStream, type Phase} from "./lib/useRoundStream";
 import {PriceHistory} from "./components/PriceHistory";
@@ -145,7 +145,32 @@ export function App() {
 
 function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () => void}) {
   const chainId = health.chainId;
-  const swarm = useSwarm(chainId);
+
+  // Which asset this dashboard is showing. Read from the URL first so ?asset=denver is a
+  // shareable link to that feed, not just a local toggle.
+  const [assets, setAssets] = useState<AssetSummary[]>([]);
+  const [assetKey, setAssetKey] = useState<string | undefined>(
+    () => new URLSearchParams(window.location.search).get("asset") ?? undefined,
+  );
+
+  useEffect(() => {
+    let live = true;
+    api
+      .assets()
+      .then((list) => {
+        if (!live) return;
+        setAssets(list);
+        // An ?asset= naming something this deployment does not price would otherwise
+        // leave the dashboard reading a feed that cannot exist.
+        setAssetKey((cur) => (cur && list.some((a) => a.key === cur) ? cur : list[0]?.key));
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const swarm = useSwarm(chainId, assetKey);
   const stream = useRoundStream();
 
   const [account, setAccount] = useState<Address | null>(null);
@@ -352,6 +377,13 @@ function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () =
     }
   }, [round, deployment, chainId, pushToast]);
 
+  const selectAsset = useCallback((key: string) => {
+    setAssetKey(key);
+    const url = new URL(window.location.href);
+    url.searchParams.set("asset", key);
+    window.history.replaceState({}, "", url);
+  }, []);
+
   const startAttack = useCallback(() => {
     if (runBlocked) return;
     void stream.start(["comps"]);
@@ -471,7 +503,24 @@ function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () =
         <section className="block">
           <div className="block-head">
             <h2>Consensus price</h2>
-            <span className="faint tiny mono">{deployment?.assetDescription}</span>
+            {assets.length > 1 ? (
+              <div className="assets" role="group" aria-label="Asset">
+                {assets.map((a) => (
+                  <button
+                    key={a.key}
+                    type="button"
+                    className={`asset-tab${a.key === assetKey ? " on" : ""}`}
+                    aria-pressed={a.key === assetKey}
+                    onClick={() => selectAsset(a.key)}
+                    title={a.description}
+                  >
+                    {a.name ?? a.key}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <span className="faint tiny mono">{deployment?.assetDescription}</span>
+            )}
             <div className="spacer" />
             {latestPrice && (
               <span className="badge live">
@@ -510,6 +559,7 @@ function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () =
                     timeStyle: "short",
                   })}
                 </span>
+                <Staleness updatedAt={latestPrice.updatedAt} maxAgeSeconds={config?.maxAgeSeconds ?? null} />
               </div>
             ) : (
               <div style={{marginTop: 12, maxWidth: "60ch"}}>
@@ -1014,6 +1064,60 @@ function Dashboard({health, refreshHealth}: {health: Health; refreshHealth: () =
         <ProvenanceDrawer sourceHash={provenance} chainId={chainId} onClose={() => setProvenance(null)} />
       )}
       <Toasts items={toasts} dismiss={dismissToast} />
+    </>
+  );
+}
+
+/* ============================================================ staleness */
+
+/**
+ * How long the posted price stays servable.
+ *
+ * This is the consumer's actual question. `latestPrice` reverts once a price is older than
+ * the asset's `maxAge`, so a lending market integrating this feed does not gradually get
+ * worse data — it stops getting data. A number on screen with no indication of when it
+ * expires invites exactly the wrong assumption, which is that it will still be there.
+ *
+ * The threshold comes from the `AssetRegistered` log (see `maxAgeOf`); when that read
+ * fails this renders nothing rather than guessing at a deadline.
+ */
+function Staleness({updatedAt, maxAgeSeconds}: {updatedAt: number; maxAgeSeconds: number | null}) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  if (maxAgeSeconds == null) return null;
+
+  const staleAt = (updatedAt + maxAgeSeconds) * 1000;
+  const left = Math.round((staleAt - now) / 1000);
+
+  if (left <= 0) {
+    return (
+      <>
+        <span className="sep">/</span>
+        <span className="is-alert">stale — feed reverts</span>
+      </>
+    );
+  }
+
+  const h = Math.floor(left / 3600);
+  const m = Math.floor((left % 3600) / 60);
+  const s = left % 60;
+  // Seconds only matter once they are the story; an hours-away deadline that ticks every
+  // second reads as a stopwatch rather than a status.
+  const time = h > 0 ? `${h}h ${m}m` : m > 0 ? `${m}m ${String(s).padStart(2, "0")}s` : `${s}s`;
+
+  // The last tenth of the window is when a consumer would want to act on it.
+  const urgent = left < maxAgeSeconds / 10;
+
+  return (
+    <>
+      <span className="sep">/</span>
+      <span className={urgent ? "is-alert" : undefined} title={`Servable until ${new Date(staleAt).toLocaleString()}`}>
+        stale in {time}
+      </span>
     </>
   );
 }

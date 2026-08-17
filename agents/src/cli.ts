@@ -8,6 +8,8 @@
  *   node src/cli.ts round                  run one full valuation round
  *   node src/cli.ts round --rogue income      one agent on a corrupted data feed
  *   node src/cli.ts round --rogue income,cost  several — demonstrates the deviation cap
+ *   node src/cli.ts round --asset denver   price a different asset
+ *   node src/cli.ts assets                 what is registered on chain
  *   node src/cli.ts keeper                 run rounds forever, keeping the price current
  *   node src/cli.ts keeper --every 900     interval in seconds (default 600, minimum 30)
  *   node src/cli.ts mint                   issue $SWARM bonds to every agent
@@ -18,9 +20,12 @@ import {formatEther, keccak256, parseEther, toHex, type Address} from "viem";
 
 import {ABI, explorerAddress, explorerTx, publicClient, send, walletFor} from "./chain.ts";
 import {
+  assetIdFor,
+  deployedAssetKeys,
   AGENT_IDS,
   CHAIN_ID,
   agentAddress,
+  agentKey,
   deployerKey,
   isDeployed,
   loadDeployment,
@@ -32,7 +37,7 @@ import {startKeeper} from "./keeper.ts";
 import {ensureRegistered} from "./agent.ts";
 import {METHODOLOGIES} from "./methodologies.ts";
 import {availableTransports} from "./llm.ts";
-import {SHARES_OUTSTANDING} from "./data/property.ts";
+import {ASSET_KEYS, DEFAULT_ASSET, asset, sharesOutstanding, type AssetKey} from "./data/assets.ts";
 import {backup, integrity, submissionByHash} from "./db.ts";
 
 const [, , command, ...args] = process.argv;
@@ -51,6 +56,8 @@ async function main() {
       return round();
     case "keeper":
       return keeper();
+    case "assets":
+      return listAssets();
     case "mint":
       return mint(args[0]);
     case "backup":
@@ -61,6 +68,8 @@ async function main() {
       return verify(args[0]);
     case "lending":
       return lending();
+    case "unstick":
+      return unstick();
     default:
       console.log(
         [
@@ -71,11 +80,13 @@ async function main() {
           "  register               bond every agent into the registry",
           "  round [--rogue a,b]    run one full valuation round",
           "  keeper [--every N]     run rounds forever (N seconds between rounds)",
+          "  assets                 every asset registered on chain, with its live price",
           "  mint [amount]          issue $SWARM bonds to every agent",
           "  backup [path]          safe copy of the provenance database",
           "  check                  verify the database and report what it holds",
           "  verify <sourceHash>    recompute an agent's provenance hash",
           "  lending                exercise the lending market against the feed",
+  "  unstick                clear wallets whose nonce is blocked by an unmined tx",
           "",
           `  agents: ${AGENT_IDS.join(", ")}`,
         ].join("\n"),
@@ -223,6 +234,7 @@ async function register() {
 }
 
 async function round() {
+  const assetKey = readAssetArg();
   const rogueIdx = args.indexOf("--rogue");
   const rogueAgents =
     rogueIdx !== -1
@@ -240,7 +252,7 @@ async function round() {
     process.exit(1);
   }
 
-  await runRound({rogueAgents});
+  await runRound({assetKey, rogueAgents});
 }
 
 // -----------------------------------------------------------------------------
@@ -501,4 +513,141 @@ async function runIntegrity() {
   console.log(`  deployments   ${r.deployments}`);
   console.log(`  size          ${(r.bytes / 1024).toFixed(0)} KB`);
   if (!r.ok) process.exit(1);
+}
+
+
+/**
+ * The `--asset` flag, validated against both the catalogue and the chain.
+ *
+ * Checking only the catalogue would let an operator start a round for an asset the
+ * contracts have never heard of, which fails several transactions later with an opaque
+ * revert instead of here with a sentence.
+ */
+function readAssetArg(): AssetKey {
+  const i = args.indexOf("--asset");
+  if (i < 0) return DEFAULT_ASSET;
+  const key = args[i + 1];
+  if (!ASSET_KEYS.includes(key as AssetKey)) {
+    console.error(`unknown asset "${key}". known: ${ASSET_KEYS.join(", ")}`);
+    process.exit(1);
+  }
+  if (!deployedAssetKeys().includes(key)) {
+    console.error(
+      `asset "${key}" exists in the catalogue but is not registered on chain ${CHAIN_ID}.\n` +
+        `Run: cd contracts && forge script script/RegisterAsset.s.sol --rpc-url bot_testnet --broadcast`,
+    );
+    process.exit(1);
+  }
+  return key as AssetKey;
+}
+
+/** Every asset this deployment prices, and what the feed currently says about each. */
+async function listAssets() {
+  const pub = publicClient();
+  const d = loadDeployment();
+  console.log(`\nassets registered on chain ${CHAIN_ID}\n`);
+
+  for (const key of deployedAssetKeys()) {
+    const id = assetIdFor(key);
+    const cat = ASSET_KEYS.includes(key as AssetKey) ? asset(key as AssetKey) : null;
+    let price = "no price yet";
+    try {
+      const [p, rid] = (await pub.readContract({
+        address: d.priceFeed,
+        abi: ABI.priceFeed,
+        functionName: "latestPrice",
+        args: [id],
+      })) as readonly [bigint, bigint, bigint];
+      price = `${usd(Number(formatEther(p)))}/share  (round #${rid})`;
+    } catch {
+      // latestPrice reverts by design when nothing is servable. That is a state, not an
+      // error, and for a freshly registered asset it is the expected one.
+    }
+    console.log(`  ${key.padEnd(8)} ${cat?.property.name ?? d.assets?.[key]?.description ?? ""}`);
+    console.log(`  ${" ".repeat(8)} ${id}`);
+    console.log(`  ${" ".repeat(8)} ${price}`);
+    if (cat) {
+      console.log(
+        `  ${" ".repeat(8)} ${cat.sharesOutstanding.toLocaleString()} shares · ` +
+          `${cat.property.physical.rentableSqft.toLocaleString()} sqft · ${cat.property.assetClass}`,
+      );
+    }
+    console.log("");
+  }
+}
+
+/**
+ * Clears wallets whose next nonce is occupied by a transaction that will never be mined.
+ *
+ * An RPC outage on this chain can accept a transaction, never mine it, and then fail to
+ * find it by hash. The nonce stays consumed and everything behind it queues forever — the
+ * one failure the keeper's exponential backoff cannot recover from, because retrying just
+ * queues another transaction behind the same wall.
+ *
+ * The fix is the standard one: broadcast a no-op to the same nonce at a gas price high
+ * enough to displace whatever is there. It is a separate command rather than something a
+ * round does automatically, because replacing a transaction that may still be in flight is
+ * an operator's call.
+ */
+async function unstick() {
+  const pub = publicClient();
+  const gasPrice = (await pub.getGasPrice()) * 3n;
+
+  const wallets: {label: string; key: `0x${string}`}[] = [
+    {label: "deployer", key: deployerKey()},
+    ...AGENT_IDS.map((id) => ({label: id as string, key: agentKey(id)})),
+  ];
+
+  console.log(`\nchecking ${wallets.length} wallets on chain ${CHAIN_ID}\n`);
+  let cleared = 0;
+  let failed = 0;
+
+  for (const w of wallets) {
+    const {account, client} = walletFor(w.key);
+    const [latest, pending] = await Promise.all([
+      pub.getTransactionCount({address: account.address}),
+      pub.getTransactionCount({address: account.address, blockTag: "pending"}),
+    ]);
+
+    if (pending <= latest) {
+      console.log(`  ${w.label.padEnd(9)} clear (nonce ${latest})`);
+      continue;
+    }
+
+    console.log(`  ${w.label.padEnd(9)} ${pending - latest} queued, replacing nonces ${latest}..${pending - 1}`);
+    for (let nonce = latest; nonce < pending; nonce++) {
+      // Re-read before each send. This chain serves reads from several out-of-sync
+      // backends, so the range computed above can already be stale by the time the
+      // previous replacement lands — and sending to a spent nonce is a guaranteed reject
+      // that would otherwise be reported as a failure to clear.
+      const current = await pub.getTransactionCount({address: account.address});
+      if (nonce < current) {
+        console.log(`    nonce ${nonce} already advanced past — skipping`);
+        continue;
+      }
+
+      try {
+        const hash = await client.sendTransaction({
+          to: account.address,
+          value: 0n,
+          nonce,
+          gasPrice,
+          gas: 21_000n,
+        });
+        const receipt = await pub.waitForTransactionReceipt({hash, timeout: 120_000});
+        console.log(`    nonce ${nonce} cleared in block ${receipt.blockNumber}`);
+        cleared += 1;
+      } catch (err) {
+        failed += 1;
+        console.log(`    nonce ${nonce} FAILED: ${err instanceof Error ? err.message.split("\n")[0] : String(err)}`);
+      }
+    }
+  }
+
+  // Reported separately: "nothing was stuck" after a failed replacement would be the
+  // opposite of the truth, and this command exists precisely for the case where an
+  // operator needs to trust what it says.
+  if (cleared === 0 && failed === 0) console.log("\nnothing was stuck\n");
+  else console.log(`\ncleared ${cleared} nonce(s), ${failed} could not be cleared\n`);
+  if (failed > 0) process.exitCode = 1;
 }
