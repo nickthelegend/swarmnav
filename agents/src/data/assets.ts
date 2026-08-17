@@ -286,6 +286,8 @@ export const ASSETS = {
     sharesOutstanding: 1_000,
     /** Matches ASSET_ID in the deploy script — keccak256 of this string. */
     assetSlug: "SWARMNAV:RE:US-TX-AUSTIN-OFFICE-001",
+    /** Metro key for live labour-market data. See @swarmnav/rwa-feeds FRED_METRO_SERIES. */
+    metro: "austin",
     description: "Austin TX Class-B office, 42,000 sqft, 1998 build",
   },
   denver: {
@@ -294,6 +296,8 @@ export const ASSETS = {
     comparables: DENVER_COMPS,
     sharesOutstanding: 1_500,
     assetSlug: "SWARMNAV:RE:US-CO-DENVER-FLEX-002",
+    /** Metro key for live labour-market data. See @swarmnav/rwa-feeds FRED_METRO_SERIES. */
+    metro: "denver",
     description: "Aurora CO flex/industrial, 61,500 sqft, single-tenant NNN",
   },
 } as const;

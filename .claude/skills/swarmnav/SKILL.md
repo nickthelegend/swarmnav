@@ -59,8 +59,9 @@ node src/cli.ts keeper --every 600       # run rounds forever, rotating across a
 ```
 
 **A round takes four to six minutes** and does not stream a progress bar for the first
-minute. That is real inference: four models each reading a property dossier and the live US
-Treasury yield curve, then reasoning to a valuation. Do not assume it has hung — watch for
+minute. That is real inference: four models each reading the issuer's property dossier plus a
+live market snapshot — ten series from FRED and the BLS, fetched that round — then reasoning
+to a valuation. Do not assume it has hung — watch for
 the four `agent  Methodology  $X` lines, then the commit and reveal transactions.
 
 Order of operations inside a round, for reading the log: research (off chain, in parallel) →
@@ -96,6 +97,7 @@ prove the price was still reproducible.
 node src/cli.ts status      # deployment, bond economy, every agent, live price
 node src/cli.ts assets      # every asset on chain with its current price
 node src/cli.ts ledger      # every slash and reward, from registry events
+node src/cli.ts market      # the live market data the agents value against
 node src/cli.ts audit       # recompute every posted price from chain logs alone
 node src/cli.ts audit 29    # one round, with its agreement spread
 ```
@@ -150,5 +152,11 @@ node src/cli.ts lending            # borrow against the feed, to prove a consume
   loop to "check something" — `status`, `assets` and `audit` are free reads.
 - Never present a figure this system did not produce. If a round fails, report the failure;
   there is deliberately no fallback valuation anywhere in the codebase.
-- The property dossier is issuer-disclosed material held in `agents/src/data/assets.ts`. The
-  Treasury yield curve is fetched live. Do not describe the property data as market-fetched.
+- Two kinds of input, and do not conflate them. The **property facts** (rent roll, leases,
+  square footage, comparables) are issuer-disclosed material in `agents/src/data/assets.ts` —
+  that is what an RWA disclosure is, and if the issuer lies the oracle prices the lie. The
+  **market data** is fetched live every round from FRED and the BLS with no API key: ten
+  series covering the risk-free rate, credit spread, mortgage rate, commercial property price
+  growth, vacancy, construction cost, rent CPI and metro labour. `node src/cli.ts market`
+  prints exactly what the next round will see. Never describe the property facts as
+  market-fetched, and never describe the market data as assumed.

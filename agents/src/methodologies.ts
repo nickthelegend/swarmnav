@@ -13,6 +13,7 @@
  */
 import {asset, dossier, sharesOutstanding, type AssetKey, type Corruption} from "./data/assets.ts";
 import {fetchTreasuryYields, type TreasuryYields} from "./data/marketData.ts";
+import {fetchMarketSnapshot, formatSnapshot, type MarketSnapshot, type MetroKey} from "@swarmnav/rwa-feeds";
 import type {AgentId} from "./config.ts";
 
 export interface MethodologyContext {
@@ -20,6 +21,16 @@ export interface MethodologyContext {
   assetKey: AssetKey;
   /** Live yield curve — only fetched for methodologies that actually use it. */
   treasury?: TreasuryYields;
+  /**
+   * Live market conditions, fetched per round from FRED and the BLS.
+   *
+   * Every methodology gets this, not just the DCF. A sales comparison that ignores where
+   * commercial property prices have actually moved is adjusting comps against nothing; a
+   * cost approach that ignores construction-materials PPI is depreciating a replacement
+   * cost from memory. The property facts come from the issuer — that is what an RWA
+   * disclosure is — but the market it trades in is observable, and now observed.
+   */
+  market?: MarketSnapshot;
   /**
    * When set, this agent is run against a corrupted dossier instead of the real one.
    * Used to demonstrate the slashing path: the agent reasons honestly over bad data
@@ -72,6 +83,26 @@ const CORRUPTION_BY_AGENT: Record<AgentId, Corruption> = {
   cost: "replacementCost", // depreciates replacement cost + land
 };
 
+/**
+ * The live-market block every methodology appends to its prompt.
+ *
+ * Shared rather than pasted four times: these figures have to be identical across the four
+ * agents for their disagreement to mean anything. If comps and income were each handed a
+ * separately-fetched snapshot, part of the spread between them would be fetch timing rather
+ * than method, and the spread is the signal this whole system publishes.
+ */
+function liveMarketBlock(ctx: MethodologyContext): string {
+  if (!ctx.market) throw new Error("no market snapshot in context — buildContext must fetch one");
+  return [
+    "",
+    "LIVE MARKET CONDITIONS (public data, fetched this round)",
+    formatSnapshot(ctx.market),
+    "",
+    "These are observed figures, not assumptions. Where one carries a stated age, weigh it",
+    "accordingly — a figure months in arrears is evidence about the past, not the present.",
+  ].join("\n");
+}
+
 export const METHODOLOGIES: Record<AgentId, Methodology> = {
   // ---------------------------------------------------------------------------
   income: {
@@ -102,6 +133,7 @@ You do NOT have comparable sales data. Do not speculate about it.`,
           ctx.corruptedFeed ? CORRUPTION_BY_AGENT.income : null,
         ),
         `\nValue this property using the income capitalization approach.`,
+        liveMarketBlock(ctx),
       ].join("\n"),
   },
 
@@ -136,6 +168,7 @@ You do NOT have the rent roll or operating statement. Do not speculate about inc
         ),
         `\nSUBJECT OCCUPANCY: ${asset(ctx.assetKey).property.lease.occupancyPct}%`,
         `\nValue this property using the sales comparison approach.`,
+        liveMarketBlock(ctx),
       ].join("\n"),
   },
 
@@ -171,6 +204,7 @@ You do NOT have comparable sales or the rent roll.`,
           ctx.corruptedFeed ? CORRUPTION_BY_AGENT.cost : null,
         ),
         `\nValue this property using the cost approach.`,
+        liveMarketBlock(ctx),
       ].join("\n"),
   },
 
@@ -209,6 +243,7 @@ The Treasury yield below is live market data fetched today. Use it exactly as gi
         `  2-year Treasury:  ${ctx.treasury.twoYearPct}%`,
         `  10-year Treasury: ${ctx.treasury.tenYearPct}%`,
         `  30-year Treasury: ${ctx.treasury.thirtyYearPct}%`,
+        liveMarketBlock(ctx),
         `\nValue this property using a 10-year discounted cash flow.`,
       ].join("\n");
     },
@@ -222,9 +257,17 @@ export async function buildContext(
   corruptedFeed = false,
 ): Promise<MethodologyContext> {
   const ctx: MethodologyContext = {assetKey, corruptedFeed};
-  if (ids.some((id) => METHODOLOGIES[id].needsTreasury)) {
-    ctx.treasury = await fetchTreasuryYields();
-  }
+
+  // Both fetched concurrently, and both required. There is no degraded mode: a valuation
+  // that silently loses its market inputs is not the same valuation, and the round would
+  // rather fail loudly than post a price derived from fewer inputs than it claims.
+  const metro = asset(assetKey).metro as MetroKey | undefined;
+  const [treasury, market] = await Promise.all([
+    ids.some((id) => METHODOLOGIES[id].needsTreasury) ? fetchTreasuryYields() : Promise.resolve(undefined),
+    fetchMarketSnapshot({metro}),
+  ]);
+  if (treasury) ctx.treasury = treasury;
+  ctx.market = market;
   return ctx;
 }
 

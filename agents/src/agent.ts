@@ -14,6 +14,7 @@ import {METHODOLOGIES, toPerSharePriceWei, type MethodologyContext} from "./meth
 import {valuate, type InferenceResult} from "./llm.ts";
 import {recordSubmission, setRevealTx} from "./db.ts";
 import {asset, type AssetKey} from "./data/assets.ts";
+import type {MarketSnapshot} from "@swarmnav/rwa-feeds";
 
 /** The result of an agent's research step, before it is bound to a round. */
 export interface AgentResearch {
@@ -24,6 +25,8 @@ export interface AgentResearch {
   valuationUsd: number;
   pricePerShareWei: bigint;
   inference: InferenceResult;
+  /** The live market snapshot this valuation was produced against. */
+  market?: MarketSnapshot;
 }
 
 /** Research bound to a specific round, ready to commit. */
@@ -79,6 +82,7 @@ export async function research(agentId: AgentId, ctx: MethodologyContext): Promi
     valuationUsd: inference.valuation.valuationUsd,
     pricePerShareWei,
     inference,
+    market: ctx.market,
   };
 }
 
@@ -94,7 +98,10 @@ export function prepareSubmission(run: AgentResearch, roundId: bigint): AgentSub
   const deployment = loadDeployment();
 
   const payload = canonicalize({
-    schema: "swarmnav.provenance.v1",
+    // v2 adds `marketData`. Older submissions keep their v1 payload and still verify —
+    // `verify` recomputes the hash from whatever was stored, so the schema label is a
+    // description of the record rather than something the check depends on.
+    schema: "swarmnav.provenance.v2",
     agentId: run.agentId,
     agentAddress: run.address,
     assetId: assetIdFor(run.assetKey),
@@ -106,6 +113,13 @@ export function prepareSubmission(run: AgentResearch, roundId: bigint): AgentSub
     prompt: {system: methodology.systemPrompt, user: "<recorded in rawPrompt>"},
     rawPrompt: run.inference.rawPrompt,
     output: run.inference.valuation,
+    // The live figures this valuation actually saw, as structured data.
+    //
+    // They are already inside `rawPrompt`, so the hash covered them either way — but an
+    // auditor should not have to scrape a prompt to find out which series, at which
+    // vintage, produced a price. Every entry carries its source URL, so a third party can
+    // re-fetch it and check the input as well as the arithmetic.
+    marketData: run.market ?? null,
     derived: {
       valuationUsd: run.inference.valuation.valuationUsd,
       sharesOutstanding: asset(run.assetKey).sharesOutstanding,

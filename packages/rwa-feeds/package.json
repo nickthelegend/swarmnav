@@ -1,0 +1,50 @@
+{
+  "name": "@swarmnav/rwa-feeds",
+  "version": "0.1.0",
+  "description": "Live market data for real-world-asset valuation — commercial property price growth, cap-rate anchors, vacancy, construction cost and metro labour data, from FRED and the BLS. No API key required.",
+  "keywords": [
+    "rwa",
+    "real-world-assets",
+    "valuation",
+    "fred",
+    "bls",
+    "market-data",
+    "oracle",
+    "real-estate",
+    "cap-rate"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "rwa-feeds": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepublishOnly": "npm run build",
+    "check": "node --experimental-strip-types src/cli.ts snapshot --metro austin"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/swarmnav/swarmnav"
+  },
+  "sideEffects": false,
+  "devDependencies": {
+    "@types/node": "^26.2.0",
+    "typescript": "^7.0.2"
+  }
+}

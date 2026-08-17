@@ -73,6 +73,8 @@ async function main() {
       return lending();
     case "unstick":
       return unstick();
+    case "market":
+      return market(args[0]);
     case "audit":
       return audit(args[0]);
     case "doctor":
@@ -101,13 +103,14 @@ async function main() {
           "  check                  verify the database and report what it holds",
           "  verify <sourceHash>    recompute an agent's provenance hash",
           "  lending                exercise the lending market against the feed",
-  "  unstick                clear wallets whose nonce is blocked by an unmined tx",
-  "  audit [round]          recompute prices from chain logs alone (all rounds if omitted)",
-  "  doctor                 diagnose the whole stack and say what to fix",
-  "  ledger                 every slash and reward, from registry events",
-  "  redeem <agent> [amount]        burn an agent's $SWARM for real BOT at the fixed rate",
-  "  dispute <round> [asset]        challenge a provisional price, posting the bond",
-  "  resolve <round> <upheld|dismissed> [asset]  rule on an open dispute",
+          "  unstick                clear wallets whose nonce is blocked by an unmined tx",
+          "  market [asset]         the live market data the agents value against",
+          "  audit [round]          recompute prices from chain logs alone (all rounds if omitted)",
+          "  doctor                 diagnose the whole stack and say what to fix",
+          "  ledger                 every slash and reward, from registry events",
+          "  redeem <agent> [amount]        burn an agent's $SWARM for real BOT at the fixed rate",
+          "  dispute <round> [asset]        challenge a provisional price, posting the bond",
+          "  resolve <round> <upheld|dismissed> [asset]  rule on an open dispute",
           "",
           `  agents: ${AGENT_IDS.join(", ")}`,
         ].join("\n"),
@@ -1217,4 +1220,28 @@ async function doctor() {
     );
     if (blocking.length > 0) process.exitCode = 1;
   }
+}
+
+/**
+ * The live market inputs the agents value against, for the asset given.
+ *
+ * Separate from `status`, which reports the oracle's own state. This reports the world the
+ * oracle is reading — fetched from the same source, at the same moment, by the same code the
+ * round uses, so what is printed here is what the next round will actually see.
+ */
+async function market(assetArg?: string) {
+  const key = (assetArg ?? DEFAULT_ASSET) as AssetKey;
+  if (!ASSET_KEYS.includes(key)) {
+    throw new Error(`unknown asset "${key}". known: ${ASSET_KEYS.join(", ")}`);
+  }
+
+  const {fetchMarketSnapshot, formatSnapshot} = await import("@swarmnav/rwa-feeds");
+  const a = asset(key);
+  const snapshot = await fetchMarketSnapshot({metro: a.metro});
+
+  console.log(`\nlive market conditions for ${a.property.name}`);
+  console.log(`${a.property.location}\n`);
+  console.log(formatSnapshot(snapshot));
+  console.log(`\nfetched ${snapshot.fetchedAt}`);
+  console.log("every figure above is committed into each agent's provenance hash.\n");
 }

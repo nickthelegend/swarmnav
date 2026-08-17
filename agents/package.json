@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.117.1",
+    "@swarmnav/rwa-feeds": "file:../../../../../../tmp/swarmnav-rwa-feeds-0.1.0.tgz",
     "viem": "^2.21.54"
   }
 }

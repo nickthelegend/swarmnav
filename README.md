@@ -70,6 +70,54 @@ recorded in [IDEAS-V2.md](IDEAS-V2.md) rather than filled with a made-up number.
 
 ---
 
+## What the agents actually read
+
+Two kinds of input, and the distinction matters:
+
+**Issuer-disclosed property facts** — the rent roll, the lease schedule, square footage,
+comparable sales. This is what an RWA disclosure *is*: the party tokenising the asset states
+the facts, and the oracle prices what it was told. It lives in
+[`agents/src/data/assets.ts`](agents/src/data/assets.ts). If the issuer lies, every agent
+reasons correctly from a false premise — that limitation is in
+[THREAT-MODEL.md](THREAT-MODEL.md) and is not solved here.
+
+**Live market data** — fetched every round from public federal sources, no API key:
+
+| Input | Series | Source | Why it matters |
+|---|---|---|---|
+| 10-year Treasury | `DGS10` | FRED | The risk-free base of any cap rate |
+| Corporate credit spread | `BAMLC0A0CM` | FRED | The market's current price of risk |
+| 30-year mortgage | `MORTGAGE30US` | FRED | The financing cost a buyer faces |
+| Commercial property price growth | `COMREPUSQ159N` | FRED | What comps should be adjusted against |
+| Rental vacancy rate | `RRVRUSQ156N` | FRED | Vacancy assumptions |
+| PPI, nonresidential lessors | `PCU5311205311202` | FRED | Landlord pricing power |
+| PPI, construction materials | `WPU1361` | FRED | The cost approach's replacement cost |
+| CPI, rent of primary residence | `CUUR0000SEHA` | BLS | Rent growth |
+| Metro unemployment | `AUST448URN` / `DENV708URN` | FRED | Demand for the space, per metro |
+| Metro nonfarm employment | `AUST448NA` / `DENV708NA` | FRED | Same |
+
+All four methodologies see the same snapshot, fetched once per round — if each agent fetched
+its own, part of the spread between them would be fetch timing rather than method, and the
+spread is the signal this system publishes.
+
+Every figure carries its series id, as-of date, **age in days**, and source URL, and all of
+it is committed into each agent's provenance hash (`swarmnav.provenance.v2`). So a third
+party can re-fetch the input as well as re-check the arithmetic. Publication lag is stated
+rather than hidden: the Treasury yield is days old, commercial property price growth can be
+over a year in arrears, and a valuation that treats those alike is wrong invisibly.
+
+The data layer is a standalone package — [`packages/rwa-feeds`](packages/rwa-feeds) —
+installable on its own:
+
+```bash
+npm install @swarmnav/rwa-feeds
+npx rwa-feeds snapshot --metro austin
+```
+
+There is no fallback in it. A source that cannot be reached throws; nothing is substituted.
+
+---
+
 ## Don't trust this, check it
 
 Every other check in this repo asks something to vouch for itself. `getRound` is the
@@ -190,6 +238,7 @@ cd agents
 node src/cli.ts fund              # native gas -> agent wallets
 node src/cli.ts mint              # $SWARM bonds -> agent wallets
 node src/cli.ts assets            # every asset on chain, with its live price
+node src/cli.ts market [asset]    # the live market data the agents value against
 node src/cli.ts round             # research -> commit -> reveal -> finalize
 node src/cli.ts round --asset denver  # price a specific asset
 node src/cli.ts round --rogue comps   # same, with one corrupted agent
