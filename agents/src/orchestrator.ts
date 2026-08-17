@@ -25,6 +25,7 @@ import {
 } from "./config.ts";
 import {buildContext, METHODOLOGIES} from "./methodologies.ts";
 import {commit, ensureRegistered, prepareSubmission, research, reveal, swarmBalance} from "./agent.ts";
+import {availableTransports, InferenceUnavailable} from "./llm.ts";
 import {upsertRound} from "./db.ts";
 import {asset, sharesOutstanding, DEFAULT_ASSET, type AssetKey} from "./data/assets.ts";
 
@@ -501,6 +502,25 @@ async function checkNonces(emit: RoundEmitter): Promise<void> {
 async function preflight(ids: AgentId[], emit: RoundEmitter): Promise<void> {
   const pub = publicClient();
   const d = loadDeployment();
+
+  // Cheapest check first, and the one that used to come last by accident.
+  //
+  // Without a transport the round cannot produce a valuation at all, and it used to discover
+  // that only when the first agent tried to think — after the market snapshot's ten HTTP
+  // fetches and the Treasury curve had already been pulled. Nothing was wrong with the
+  // refusal, but preflight exists to refuse *before* spending, and this is the one input
+  // whose absence makes the whole round impossible rather than merely underfunded.
+  const transports = await availableTransports();
+  if (transports.length === 0) {
+    emit({kind: "log", level: "error", message: "no inference transport available"});
+    throw new InferenceUnavailable(
+      "No inference transport available. SwarmNAV agents perform real model inference and " +
+        "will not fabricate a valuation.\n" +
+        "  Either:  export ANTHROPIC_API_KEY=sk-ant-...\n" +
+        "  Or:      install the Claude CLI and sign in (https://claude.com/claude-code)",
+    );
+  }
+
   await checkNonces(emit);
   const minStake = (await pub.readContract({
     address: d.agentRegistry,

@@ -115,6 +115,11 @@ async function main() {
           `  agents: ${AGENT_IDS.join(", ")}`,
         ].join("\n"),
       );
+      // A mistyped command is an error a script has to be able to detect. Printing help and
+      // exiting 0 tells a caller the command succeeded, which is how a typo in a deploy
+      // script becomes a step that silently did nothing. No argument at all is a genuine
+      // request for help, so that stays a success.
+      if (command) process.exitCode = 1;
   }
 }
 

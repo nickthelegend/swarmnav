@@ -13,7 +13,7 @@ inspection. This is a substitution and is flagged rather than glossed.
 accumulated during editing do not count as passes or failures — the item is re-run in a
 new tab). Network must show no failed requests. A visible error anywhere fails the item.
 
-Legend: `PASS` / `FAIL` / `UNTESTABLE (reason)`. **Final state: 94/94 PASS.**
+Legend: `PASS` / `FAIL` / `UNTESTABLE (reason)`. **Final state: 112/112 PASS.**
 
 ---
 
@@ -156,11 +156,36 @@ prompt.
 | H9 | Skill's failure table is accurate | Each "doctor says → fix" row reflects what doctor actually prints and what actually fixes it | **PASS** *(was FAIL — three of five rows quoted wording doctor never prints; corrected to `short:`, `blocked:`, `no transport available`, each now verified present in `cli.ts`)* |
 | H10 | Skill safety rules hold | Nothing in the skill can spend mainnet BOT without an explicit human decision | **PASS** — 677 appears only in the prohibition; `CHAIN_ID=968` and no command overrides it |
 
+## I. Live RWA market data, and the published package
+
+Added after `rwa-feeds` was published to npm and wired into every round.
+
+| # | Item | Correct means | Status |
+|---|---|---|---|
+| I1 | `rwa-feeds` resolves from the public registry | A clean `npm install rwa-feeds` in an empty project resolves from `registry.npmjs.org`, not a local path | **PASS** — resolved from `registry.npmjs.org/rwa-feeds/-/rwa-feeds-0.1.0.tgz` in an empty project |
+| I2 | Published API returns live data | `fetchMarketSnapshot({metro})` returns 10 inputs, each with a real value, an as-of date, `ageDays`, and an `https://` source URL | **PASS** — 10 inputs, all finite values, ISO as-of dates, integer `ageDays`, `https://` URLs |
+| I3 | Published bin works | `npx rwa-feeds snapshot --metro denver` prints 10 dated rows; `list` prints the catalogue; exit 0 | **PASS** — `snapshot --metro denver` 10 rows exit 0; `list` 8 series exit 0; unknown command exit 1 |
+| I4 | Typings ship | `dist/index.d.ts` present and `types` field points at it | **PASS** — `dist/index.d.ts` shipped, `types` points at it |
+| I5 | Zero runtime dependencies | The published manifest declares no `dependencies` | **PASS** — published manifest declares no dependencies |
+| I6 | No fallback in the published build | An unknown FRED series throws `FeedError`; an unknown BLS series throws; neither returns a substituted value | **PASS** — unknown FRED series and unknown BLS series both throw `FeedError` from the published build |
+| I7 | FRED figures match the source | A series' latest value equals what the FRED CSV endpoint returns for the same id, fetched independently | **PASS** — package `DGS10` 2026-08-14=4.68 equals the FRED CSV fetched independently, exactly |
+| I8 | BLS figures match the source | Same, against the BLS public API | **PASS** — package rent CPI 2026-07=447.963 equals the BLS API fetched independently, exactly |
+| I9 | All four agents see the snapshot | Every methodology's built prompt contains the live block; comps/income/cost/macro all include it | **PASS** — comps, income, cost and macro prompts each contain the live block with 10 series cited |
+| I10 | One snapshot per round, shared | All four agents in a round reference an identical `fetchedAt` — not four separate fetches | **PASS** — all four share one snapshot object, one `fetchedAt` |
+| I11 | Provenance commits the market data | A round's payload is `swarmnav.provenance.v2`, contains `marketData` with series ids and dates, and its hash verifies | **PASS** — v2 payload carries `marketData` with 10 series, metro, source URLs; hash verifies |
+| I12 | v1 payloads still verify | A pre-v2 submission still recomputes to its stored `sourceHash` | **PASS** — a v1 submission still recomputes to its stored `sourceHash` |
+| I13 | `cli market [asset]` | Prints the live block for that asset's metro; unknown asset exits non-zero naming the valid keys | **PASS** — `market austin` prints 10 rows including `AUST448URN`; `market bogus` exits 1 naming valid keys |
+| I14 | Round refuses without inference | With no transport, the round refuses and says it will not fabricate a valuation; exit non-zero | **PASS** *(improved — it refused correctly but only after 11 HTTP fetches; the inference check moved into preflight, so it now refuses before spending anything: 0 Treasury calls)* |
+| I15 | Truncated model output is named | A cut-off answer reports the output budget as the cause, not "no JSON object" | **PASS** — a cut-off answer names the 4000-token budget; a prose answer still reports the different failure |
+| I16 | Publication lag is surfaced | An input more than a quarter old prints its age; `ageDays` is an integer on every input | **PASS** — `COMREPUSQ159N` 504d and `RRVRUSQ156N` 139d both print their age; every input has an integer `ageDays` |
+| I17 | Metro data is asset-specific | Austin's snapshot carries `AUST448URN`; Denver's carries `DENV708URN` — not the same figures | **PASS** — Austin `AUST448URN` 4.1%/1,426.4k vs Denver `DENV708URN` 3.9%/1,639.9k — distinct series and values |
+| I18 | Dashboard unaffected | The dashboard still renders both feeds with zero console errors after the schema change | **PASS** — 11 blocks, both feeds, agreement matching the CLI, zero console errors, every request 200 |
+
 ---
 
 ## Result
 
-**94 items. 94 PASS, 0 UNTESTABLE, 0 FAIL.**
+**112 items. 112 PASS, 0 UNTESTABLE, 0 FAIL.**
 
 Six items failed on first execution. Every one was fixed at the root and re-run from a
 cold load before moving on, then the whole plan was re-run top to bottom.
