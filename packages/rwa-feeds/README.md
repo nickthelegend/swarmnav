@@ -84,10 +84,18 @@ in arrears, so it can be more than a year behind. Both would otherwise read as "
 a valuation that treats them alike is wrong in a way nobody can see. `formatSnapshot` states
 the lag out loud past a quarter.
 
-**There is no fallback.** No bundled sample data, no last-known-good cache, no default that
-stands in for a failed fetch. A source that cannot be reached throws `FeedError` with the
-series id and URL. A valuation built on a silently-substituted number is worse than one that
-did not happen, because it looks the same as a real one.
+**There is no fallback, and no silent omission either.** No bundled sample data, no
+last-known-good cache, no default standing in for a failed fetch. The risk-free rate is
+required — lose it and `fetchMarketSnapshot` throws, because a cap rate built without it has
+no foundation. Every other series is corroborating evidence: if one cannot be fetched its
+field is `null` and it is listed in `snapshot.unavailable` with the reason, and
+`formatSnapshot` prints `UNAVAILABLE this fetch — treat as unknown, do not assume a value`.
+
+That distinction is the whole point. Failing everything when one supporting index is
+rate-limited is brittle — the BLS free tier is a few dozen requests a day, and hitting it
+should not stop a valuation. Substituting a number for the missing one would be worse. So
+the gap is reported instead, and whatever consumes the snapshot is told what it does not
+know.
 
 **A 200 is not proof of data.** BLS answers an unknown series id with
 `REQUEST_SUCCEEDED` and an empty result; a 200 carrying an HTML page is not CSV. Both are

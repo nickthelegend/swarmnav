@@ -37,6 +37,14 @@ export interface MarketInput {
   url: string;
 }
 
+/** A series that could not be fetched, and why. Never silently omitted. */
+export interface UnavailableInput {
+  label: string;
+  seriesId: string;
+  source: "fred" | "bls" | "treasury";
+  reason: string;
+}
+
 /**
  * The live market conditions behind a valuation, at a moment in time.
  *
@@ -50,21 +58,29 @@ export interface MarketSnapshot {
   /** Risk-free rate, per cent. The base of any cap rate built from the ground up. */
   treasury10y: MarketInput;
   /** Corporate credit spread, per cent — the market's current price of risk. */
-  corporateSpread: MarketInput;
+  corporateSpread: MarketInput | null;
   /** 30-year mortgage average, per cent — the financing cost a buyer faces. */
-  mortgage30y: MarketInput;
+  mortgage30y: MarketInput | null;
   /** Commercial real estate price growth, per cent. */
-  crePriceGrowth: MarketInput;
+  crePriceGrowth: MarketInput | null;
   /** National rental vacancy rate, per cent. */
-  rentalVacancyRate: MarketInput;
+  rentalVacancyRate: MarketInput | null;
   /** PPI for lessors of nonresidential buildings — landlord pricing power. */
-  nonresidentialRentPpi: MarketInput;
+  nonresidentialRentPpi: MarketInput | null;
   /** PPI for construction materials — the cost approach's replacement-cost driver. */
-  constructionMaterialsPpi: MarketInput;
+  constructionMaterialsPpi: MarketInput | null;
   /** CPI rent of primary residence, from BLS. */
-  rentCpi: MarketInput;
+  rentCpi: MarketInput | null;
   /** Metro unemployment rate, per cent. Null when no metro was requested. */
   metroUnemploymentRate: MarketInput | null;
   /** Metro total nonfarm employment, thousands. Null when no metro was requested. */
   metroNonfarmEmployment: MarketInput | null;
+  /**
+   * Supporting series that could not be fetched this time.
+   *
+   * Empty on a clean snapshot. A source being down or rate-limited is a real condition, and
+   * a consumer needs to know an input is *missing* rather than be handed a stale or invented
+   * one — so the gap is reported, and `formatSnapshot` states it in the prompt block.
+   */
+  unavailable: UnavailableInput[];
 }

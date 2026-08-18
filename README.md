@@ -108,6 +108,13 @@ reasons correctly from a false premise — that limitation is in
 | Metro unemployment | `AUST448URN` / `DENV708URN` | FRED | Demand for the space, per metro |
 | Metro nonfarm employment | `AUST448NA` / `DENV708NA` | FRED | Same |
 
+If a supporting series cannot be fetched — the BLS free tier allows only a few dozen
+requests a day — its field is null, it is listed in `unavailable`, and the prompt says
+`UNAVAILABLE this fetch — treat as unknown, do not assume a value`. Only the risk-free rate
+is required; losing it fails the round, because a cap rate built without it has no
+foundation. Nothing is ever substituted, and the gap is committed into the provenance hash
+alongside the figures that were available.
+
 All four methodologies see the same snapshot, fetched once per round — if each agent fetched
 its own, part of the spread between them would be fetch timing rather than method, and the
 spread is the signal this system publishes.

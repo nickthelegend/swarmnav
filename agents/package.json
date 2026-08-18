@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.117.1",
-    "rwa-feeds": "^0.1.0",
+    "rwa-feeds": "^0.2.0",
     "viem": "^2.21.54"
   }
 }

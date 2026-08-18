@@ -12,7 +12,7 @@
 import {FRED_METRO_SERIES, FRED_SERIES, fetchFredSeries, type MetroKey} from "./fred.ts";
 import {BLS_SERIES, fetchBlsSeries} from "./bls.ts";
 import {FeedError} from "./errors.ts";
-import type {MarketInput, MarketSnapshot, SeriesResult} from "./types.ts";
+import type {MarketInput, MarketSnapshot, SeriesResult, UnavailableInput} from "./types.ts";
 
 function input(
   label: string,
@@ -46,11 +46,28 @@ export interface SnapshotOptions {
 }
 
 /**
+ * The inputs without which a snapshot is not a snapshot.
+ *
+ * Only the risk-free rate. A cap rate is built up from it, so a valuation that loses it has
+ * lost its foundation and should not proceed. Everything else is corroborating evidence: a
+ * valuation missing the rent CPI is a slightly less well-supported valuation, not an invalid
+ * one, and halting the oracle over it would be the wrong trade.
+ */
+const REQUIRED = new Set(["treasury10y"]);
+
+/**
  * Fetches every live input at once.
  *
- * Fails as a whole rather than in part: a snapshot missing its risk-free rate is not a
- * snapshot, and returning one with holes invites a caller to fill them in with assumptions.
- * The error names every series that failed, so one outage is one clear message.
+ * Partial failure is tolerated for supporting series and fatal for required ones. This used
+ * to fail as a whole for any series, which sounded rigorous and was actually brittle: the
+ * BLS free tier allows a few dozen requests a day, and when that ran out a single
+ * corroborating index took down every round — the oracle stopped pricing because a
+ * supplementary statistic was rate-limited.
+ *
+ * What is emphatically *not* done here is substitution. A series that fails is reported in
+ * `unavailable` with the reason, and the prompt block says so. The model is told the input
+ * is missing rather than handed a stale or invented number, which is the distinction between
+ * degrading honestly and lying quietly.
  */
 export async function fetchMarketSnapshot(opts: SnapshotOptions = {}): Promise<MarketSnapshot> {
   const timeoutMs = opts.timeoutMs ?? 20_000;
@@ -81,43 +98,54 @@ export async function fetchMarketSnapshot(opts: SnapshotOptions = {}): Promise<M
     const keys = Object.keys(jobs);
     const settled = await Promise.allSettled(keys.map((k) => jobs[k]!));
 
-    const failures = settled
-      .map((s, i) => (s.status === "rejected" ? `${keys[i]} (${(s.reason as Error).message})` : null))
+    const fatal = settled
+      .map((r, i) => (r.status === "rejected" && REQUIRED.has(keys[i]!) ? `${keys[i]} (${(r.reason as Error).message})` : null))
       .filter((x): x is string => x !== null);
 
-    if (failures.length > 0) {
+    if (fatal.length > 0) {
       throw new FeedError(
-        `Could not assemble a market snapshot; ${failures.length} of ${keys.length} series failed: ` +
-          failures.join("; "),
+        `Could not assemble a market snapshot; a required series failed: ${fatal.join("; ")}`,
         {source: "snapshot"},
       );
     }
 
-    const got = Object.fromEntries(
-      keys.map((k, i) => [k, (settled[i] as PromiseFulfilledResult<SeriesResult>).value]),
-    ) as Record<string, SeriesResult>;
+    const unavailable: UnavailableInput[] = [];
+    const got: Record<string, SeriesResult> = {};
+    for (const [i, key] of keys.entries()) {
+      const r = settled[i]!;
+      if (r.status === "fulfilled") {
+        got[key] = r.value;
+      } else {
+        const err = r.reason as FeedError;
+        unavailable.push({
+          label: key,
+          seriesId: err.seriesId ?? "unknown",
+          source: (err.source as UnavailableInput["source"]) ?? "fred",
+          reason: err.message,
+        });
+      }
+    }
 
     return {
       metro,
       fetchedAt: new Date().toISOString(),
       treasury10y: input("10-year Treasury yield", "percent", got.treasury10y!),
-      corporateSpread: input("US corporate credit spread (OAS)", "percent", got.corporateSpread!),
-      mortgage30y: input("30-year fixed mortgage average", "percent", got.mortgage30y!),
-      crePriceGrowth: input("US commercial property price growth", "percent", got.crePriceGrowth!),
-      rentalVacancyRate: input("US rental vacancy rate", "percent", got.rentalVacancyRate!),
-      nonresidentialRentPpi: input(
-        "PPI, lessors of nonresidential buildings",
-        "index",
-        got.nonresidentialRentPpi!,
-      ),
-      constructionMaterialsPpi: input("PPI, construction materials", "index", got.constructionMaterialsPpi!),
-      rentCpi: input("CPI, rent of primary residence", "index", got.rentCpi!),
+      corporateSpread: got.corporateSpread ? input("US corporate credit spread (OAS)", "percent", got.corporateSpread) : null,
+      mortgage30y: got.mortgage30y ? input("30-year fixed mortgage average", "percent", got.mortgage30y) : null,
+      crePriceGrowth: got.crePriceGrowth ? input("US commercial property price growth", "percent", got.crePriceGrowth) : null,
+      rentalVacancyRate: got.rentalVacancyRate ? input("US rental vacancy rate", "percent", got.rentalVacancyRate) : null,
+      nonresidentialRentPpi: got.nonresidentialRentPpi
+        ? input("PPI, lessors of nonresidential buildings", "index", got.nonresidentialRentPpi)
+        : null,
+      constructionMaterialsPpi: got.constructionMaterialsPpi ? input("PPI, construction materials", "index", got.constructionMaterialsPpi) : null,
+      rentCpi: got.rentCpi ? input("CPI, rent of primary residence", "index", got.rentCpi) : null,
       metroUnemploymentRate: got.metroUnemploymentRate
         ? input(`${metro} metro unemployment rate`, "percent", got.metroUnemploymentRate)
         : null,
       metroNonfarmEmployment: got.metroNonfarmEmployment
         ? input(`${metro} metro nonfarm employment`, "thousands", got.metroNonfarmEmployment)
         : null,
+      unavailable,
     };
   } finally {
     clearTimeout(timer);
@@ -150,5 +178,8 @@ export function formatSnapshot(s: MarketSnapshot): string {
   push(s.rentCpi);
   push(s.metroUnemploymentRate);
   push(s.metroNonfarmEmployment);
+  for (const u of s.unavailable) {
+    rows.push(`- ${u.seriesId} (${u.source.toUpperCase()}): UNAVAILABLE this fetch — treat as unknown, do not assume a value`);
+  }
   return rows.join("\n");
 }
