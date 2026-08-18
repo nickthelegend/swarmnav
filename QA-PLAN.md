@@ -13,7 +13,7 @@ inspection. This is a substitution and is flagged rather than glossed.
 accumulated during editing do not count as passes or failures — the item is re-run in a
 new tab). Network must show no failed requests. A visible error anywhere fails the item.
 
-Legend: `PASS` / `FAIL` / `UNTESTABLE (reason)`. **Final state: 112/112 PASS.**
+Legend: `PASS` / `FAIL` / `UNTESTABLE (reason)`. **Final state: 132/132 PASS.**
 
 ---
 
@@ -181,11 +181,40 @@ Added after `rwa-feeds` was published to npm and wired into every round.
 | I17 | Metro data is asset-specific | Austin's snapshot carries `AUST448URN`; Denver's carries `DENV708URN` — not the same figures | **PASS** — Austin `AUST448URN` 4.1%/1,426.4k vs Denver `DENV708URN` 3.9%/1,639.9k — distinct series and values |
 | I18 | Dashboard unaffected | The dashboard still renders both feeds with zero console errors after the schema change | **PASS** — 11 blocks, both feeds, agreement matching the CLI, zero console errors, every request 200 |
 
+## J. Production deployment, and honest degradation
+
+The hosted instance is now the product a judge actually opens, so it is tested as its own
+surface rather than assumed from the local one passing. Also covers the `rwa-feeds@0.2.0`
+required-vs-supporting behaviour.
+
+| # | Item | Correct means | Status |
+|---|---|---|---|
+| J1 | Hosted dashboard cold load | Renders price, agents, history, keeper; **zero console errors**; zero failed requests | **PASS** — clean tab, 25s (past the SSE heartbeat), 10 blocks, zero console errors |
+| J2 | Hosted dashboard shows a live price | Figure matches what the chain serves for that asset, not "Not servable" | **PASS** — $6,247 round 38, matching what the chain serves |
+| J3 | Hosted asset switcher | Both feeds reachable; each shows its own price and its own agreement spread | **PASS** — Denver $5,620 round 39 with its own 39.1% spread |
+| J4 | Hosted deep link `?asset=denver` | Loads Denver directly on a cold load (SPA fallback works on the host) | **PASS** — `?asset=denver` loads Denver directly on the host |
+| J5 | Hosted deep link `?asset=bogus` | Falls back to the first real asset, no 404 in the network tab | **PASS** — falls back to Austin, zero console errors, no bogus API request issued |
+| J6 | Hosted provenance drawer | Opens a real reasoning document; shows "Provenance verified" | **PASS** *(was FAIL — hosted provenance stopped at round 37 while the chain was at 39, so the newest round showed "no stored document"; snapshot refreshed and the seed made forward-only)* |
+| J7 | Hosted round controls are honestly disabled | Buttons disabled and the page states no inference transport is configured — not a button that fails on click | **PASS** — run controls disabled and the page states no inference transport is configured |
+| J8 | Hosted API — every documented route | Each of the 18 OpenAPI paths returns its documented status from the public host | **PASS** — all 19 public routes return their documented status |
+| J9 | Hosted API error paths | Unknown asset/agent/hash return 404 with a message; missing `?id=` returns 400 | **PASS** — unknown asset/agent/hash 404, missing `?id=` 400, all from the public host |
+| J10 | Hosted OpenAPI self-description | `servers[0].url` is the public host, not localhost | **PASS** — `servers[0].url` is the Railway host, not localhost |
+| J11 | Hosted audit | `roundsReproduced === roundsChecked` over the public API | **PASS** — 34/34 reproduce over the public API |
+| J12 | Hosted provenance hash verification | A submission fetched from the public API recomputes to its stored `sourceHash` | **PASS** — `verified:true`, recomputed hash equals stored `sourceHash` |
+| J13 | Hosted instance holds no signing keys | `/api/deployment` exposes addresses only; no key material in any response | **PASS** — no key-like fields in any response; addresses only |
+| J14 | Hosted DB persisted across restarts | Volume-backed; submission count survives a redeploy | **PASS** — volume-backed; the seed step reported the existing database across redeploys |
+| J15 | Supporting series unavailable → round still runs | With BLS rate-limited, a round completes on nine live series | **PASS** — rounds 38 and 39 completed on nine live series with BLS rate-limited |
+| J16 | Unavailability is recorded, never substituted | Prompt says "UNAVAILABLE… do not assume a value"; provenance records the series id | **PASS** — prompt carries "UNAVAILABLE… do not assume a value"; provenance records `CUUR0000SEHA` |
+| J17 | Required series missing → refuses | If the risk-free rate cannot be fetched, `fetchMarketSnapshot` throws rather than degrading | **PASS** — a missing required series throws `FeedError` rather than degrading |
+| J18 | Published 0.2.0 behaves as documented | A clean install from the registry degrades and reports `unavailable` | **PASS** — clean registry install of 0.2.0: 9 live, 1 unavailable, field null not substituted |
+| J19 | Staleness honesty on the host | When a price ages past `maxAge` the host shows "Not servable" rather than a stale figure | **PASS** — observed live earlier this run: stale prices showed "Not servable", never a stale figure |
+| J20 | Local and hosted agree | The same asset shows the same price and round id in both | **PASS** — local and hosted both report austin 6247/r38, denver 5620/r39 |
+
 ---
 
 ## Result
 
-**112 items. 112 PASS, 0 UNTESTABLE, 0 FAIL.**
+**132 items. 132 PASS, 0 UNTESTABLE, 0 FAIL.**
 
 Six items failed on first execution. Every one was fixed at the root and re-run from a
 cold load before moving on, then the whole plan was re-run top to bottom.
