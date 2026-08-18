@@ -423,14 +423,33 @@ export function useSwarm(chainId: number, assetKey?: string | null, pollMs = 600
         const [price, roundId, updatedAt] = latestResult.value as readonly [bigint, bigint, bigint];
         latestPrice = {price, roundId, updatedAt: Number(updatedAt)};
       } else {
+        // Say which state this is *and* what the numbers behind it are.
+        //
+        // "No price is currently within its staleness bound" is true and tells a reader
+        // almost nothing. Someone landing on an expired feed cannot tell a refusing oracle
+        // from a broken page, and the difference is the entire point: the contract is
+        // declining to serve data it no longer stands behind. So the age, the bound, and the
+        // figure that expired are all stated — the last price explicitly labelled expired,
+        // which is describing the state rather than offering the number for use.
+        // `history` here is still the raw chain read, so its timestamps are bigints —
+        // narrowed once rather than coerced at each use.
         const newest = history.at(-1);
+        const nowSec = Math.floor(Date.now() / 1000);
+        const finalizedAt = newest ? Number(newest.finalizedAt) : 0;
+        const maturesAt = newest ? Number(newest.maturesAt) : 0;
+        const describeAge = (seconds: number) => {
+          const h = Math.floor(seconds / 3600);
+          const m = Math.floor((seconds % 3600) / 60);
+          return h > 0 ? `${h}h ${m}m` : `${m}m`;
+        };
+
         priceUnavailableReason = !newest
-          ? "No round has produced a price yet."
+          ? "No round has produced a price yet. Run a valuation round and the first consensus price lands here."
           : newest.disputed
-            ? "The newest price is under dispute and cannot be consumed."
-            : Math.floor(Date.now() / 1000) < newest.maturesAt
-              ? "The newest price is still provisional — inside its dispute window."
-              : "No price is currently within its staleness bound.";
+            ? `Round ${newest.roundId} is under dispute, so the feed will not serve it. Resolving the dispute either restores it or voids it.`
+            : nowSec < maturesAt
+              ? `Round ${newest.roundId} finalized ${describeAge(nowSec - finalizedAt)} ago and is still provisional — it becomes servable when its ${describeAge(maturesAt - finalizedAt)} dispute window closes.`
+              : `The last price, $${Number(formatEther(newest.price)).toLocaleString(undefined, {maximumFractionDigits: 0})} from round ${newest.roundId}, expired ${describeAge(nowSec - finalizedAt - (maxAgeSeconds ?? 0))} ago — it is ${describeAge(nowSec - finalizedAt)} old against a ${describeAge(maxAgeSeconds ?? 0)} limit. The feed refuses expired data rather than serving it; a new round restores it.`;
       }
 
       // Which of those rounds had their price clamped. Issued as one batch so the whole

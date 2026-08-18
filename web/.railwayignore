@@ -1,0 +1,5 @@
+# Railway installs dependencies itself, so uploading 153MB of node_modules is pure latency
+# on every deploy. `dist` is left in deliberately: the known-good deployment shipped it, and
+# the static server serves it directly.
+node_modules
+.vite
